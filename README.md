@@ -33,7 +33,8 @@ Rather than hiding memories inside an opaque vector black box, KobeanEngram impl
    - Typed prefixes (`Rule:`, `Preference:`, `Decision:`, `Fix:`, `Fact:`, `Todo:`) boost durable signals over transient chatter.
 4. **1-Hop Associative Spread Activation:** Top recalled memories activate linked `[[topic]]` notes and strongly shared `#tags`.
 5. **Sleep / Distill Consolidation:** One-click **Distill** (or `/distill`) uses your active AI provider to consolidate raw daily logbooks into clean semantic `topics/*.md` notes and `MEMORY.md` rules.
-6. **Full Explainability:** Every turn displays a **Recalled N Engrams** pill and interactive **Recall Inspector** showing BM25 score, temporal recency decay, token budget usage, and exact Markdown provenance.
+6. **Automatic Sensitive Data Redaction (Privacy First):** Before ANY text is persisted to `MEMORY.md`, `logbook/*.md`, `topics/*.md`, `sessions/*.md`, `ENGRAM_CONTEXT.md`, or `sessions.json`, `SensitiveDataRedactor` strips API keys (OpenAI, Anthropic, Google/Gemini, OpenRouter, AWS, GitHub, GitLab, Slack, Stripe, Hugging Face, npm, PyPI), PEM private keys, JWTs, HTTP `Authorization` headers, embedded DB/URL passwords, `.env`/JSON/YAML/CLI secrets, Luhn-verified credit cards, SSNs, email addresses, phone numbers, and custom blocked terms.
+7. **Full Explainability:** Every turn displays a **Recalled N Engrams** pill, a **Redacted N** privacy shield badge when sensitive data was scrubbed, and an interactive **Recall Inspector** showing BM25 score, temporal recency decay, token budget usage, and exact Markdown provenance.
 
 ---
 

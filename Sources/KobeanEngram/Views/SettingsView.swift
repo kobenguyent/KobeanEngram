@@ -5,6 +5,8 @@ import SwiftUI
 public struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var bridgeStatusMessage: String?
+    @State private var redactionSampleInput: String = ""
+    @State private var customTermsDraft: String = ""
 
     public init() {}
 
@@ -40,7 +42,81 @@ public struct SettingsView: View {
                     .padding(6)
                 }
 
-                // 2. Cognitive Recall Tuning
+                // 2. Privacy & Sensitive Data Redaction
+                GroupBox("Privacy & Automatic Sensitive Data Redaction") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Automatically redact sensitive info before persisting to memory", isOn: Binding(
+                            get: { appState.settings.redaction.enabled },
+                            set: { appState.settings.redaction.enabled = $0; appState.persistState() }
+                        ))
+                        .fontWeight(.medium)
+
+                        Toggle("Redact Secrets & Credentials (API keys, GitHub/AWS/Slack/Stripe tokens, PEM private keys, JWTs, Auth headers, DB passwords)", isOn: Binding(
+                            get: { appState.settings.redaction.redactSecretsAndCredentials },
+                            set: { appState.settings.redaction.redactSecretsAndCredentials = $0; appState.persistState() }
+                        ))
+                        .disabled(!appState.settings.redaction.enabled)
+
+                        Toggle("Redact Personal Data / PII (credit cards via Luhn check, SSNs, email addresses, phone numbers)", isOn: Binding(
+                            get: { appState.settings.redaction.redactPII },
+                            set: { appState.settings.redaction.redactPII = $0; appState.persistState() }
+                        ))
+                        .disabled(!appState.settings.redaction.enabled)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Custom Blocked Terms (comma-separated, e.g. internal codenames or client names)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                TextField("e.g. ProjectPhoenix, acme-prod-secret", text: $customTermsDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .disabled(!appState.settings.redaction.enabled)
+                                Button("Apply") {
+                                    let terms = customTermsDraft
+                                        .split(separator: ",")
+                                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                        .filter { $0.count >= 3 }
+                                    appState.settings.redaction.customBlockedTerms = terms
+                                    appState.persistState()
+                                    appState.flashStatus("Updated custom redaction terms (\(terms.count))")
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(!appState.settings.redaction.enabled)
+                            }
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Live Redaction Preview (never saved to disk)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            TextField("Paste sample text with a key, password, or email to verify redaction…", text: $redactionSampleInput)
+                                .textFieldStyle(.roundedBorder)
+                            if !redactionSampleInput.isEmpty {
+                                let preview = SensitiveDataRedactor.redact(redactionSampleInput, policy: appState.settings.redaction)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(preview.redactedText)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                                    Text(preview.didRedact
+                                         ? "Protected: redacted \(preview.totalRedactions) item(s) — \(preview.summaryDescription)"
+                                         : "No sensitive patterns detected.")
+                                        .font(.caption2)
+                                        .foregroundStyle(preview.didRedact ? .teal : .secondary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                .onAppear {
+                    customTermsDraft = appState.settings.redaction.customBlockedTerms.joined(separator: ", ")
+                }
+
+                // 3. Cognitive Recall Tuning
                 GroupBox("Cognitive Recall Hyperparameters (BM25 + Exponential Temporal Decay)") {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("Automatically record every turn to daily logbook (`logbook/YYYY-MM-DD.md`)", isOn: Binding(

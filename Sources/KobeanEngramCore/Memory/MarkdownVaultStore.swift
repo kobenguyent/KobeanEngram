@@ -22,16 +22,22 @@ public enum VaultError: LocalizedError, Sendable {
 /// can inspect, edit, grep, or git-version their AI brain directly.
 public final class MarkdownVaultStore: @unchecked Sendable {
     public let rootURL: URL
+    public var redactionPolicy: RedactionPolicy
     private let fileManager: FileManager
     private let queue = DispatchQueue(label: "com.kobenguyent.KobeanEngram.vault", qos: .userInitiated)
 
-    public init(rootURL: URL, fileManager: FileManager = .default) {
+    public init(
+        rootURL: URL,
+        redactionPolicy: RedactionPolicy = RedactionPolicy(),
+        fileManager: FileManager = .default
+    ) {
         self.rootURL = rootURL
+        self.redactionPolicy = redactionPolicy
         self.fileManager = fileManager
     }
 
-    public convenience init(rootPath: String) {
-        self.init(rootURL: URL(fileURLWithPath: rootPath, isDirectory: true))
+    public convenience init(rootPath: String, redactionPolicy: RedactionPolicy = RedactionPolicy()) {
+        self.init(rootURL: URL(fileURLWithPath: rootPath, isDirectory: true), redactionPolicy: redactionPolicy)
     }
 
     // MARK: - Bootstrap
@@ -204,17 +210,27 @@ public final class MarkdownVaultStore: @unchecked Sendable {
 
     @discardableResult
     public func saveDocument(relativePath: String, content: String) throws -> EngramDocument {
+        try saveDocumentWithRedaction(relativePath: relativePath, content: content).document
+    }
+
+    /// Redacts sensitive secrets & PII according to `redactionPolicy` BEFORE persisting to disk.
+    public func saveDocumentWithRedaction(
+        relativePath: String,
+        content: String
+    ) throws -> (document: EngramDocument, redaction: RedactionResult) {
         try ensureVaultStructure()
         let url = try resolvedURL(forRelativePath: relativePath)
+        let redacted = SensitiveDataRedactor.redact(content, policy: redactionPolicy)
         try queue.sync {
             do {
                 try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try content.write(to: url, atomically: true, encoding: .utf8)
+                try redacted.redactedText.write(to: url, atomically: true, encoding: .utf8)
             } catch {
                 throw VaultError.writeFailed(relativePath, error.localizedDescription)
             }
         }
-        return try readDocument(relativePath: relativePath)
+        let doc = try readDocument(relativePath: relativePath)
+        return (doc, redacted)
     }
 
     public func deleteDocument(relativePath: String) throws {
@@ -228,17 +244,32 @@ public final class MarkdownVaultStore: @unchecked Sendable {
 
     // MARK: - High-Level Cognitive Writes
 
-    /// Appends a pinned memory item directly into MEMORY.md (`/remember <fact>`).
+    /// Appends a pinned memory item directly into MEMORY.md (`/remember <fact>`), redacting sensitive info first.
     @discardableResult
     public func appendCoreMemory(
         item: ExtractedMemoryItem,
         date: Date = Date()
     ) throws -> EngramDocument {
+        try appendCoreMemoryWithRedaction(item: item, date: date).document
+    }
+
+    public func appendCoreMemoryWithRedaction(
+        item: ExtractedMemoryItem,
+        date: Date = Date()
+    ) throws -> (document: EngramDocument, redaction: RedactionResult) {
         try ensureVaultStructure()
         let rel = "MEMORY.md"
         var existing = (try? readDocument(relativePath: rel).content) ?? "# Core Memory (MEMORY.md)\n"
+        let redContent = SensitiveDataRedactor.redact(item.content, policy: redactionPolicy)
+        let safeItem = ExtractedMemoryItem(
+            id: item.id,
+            kind: item.kind,
+            content: redContent.redactedText,
+            tags: item.tags.filter { !SensitiveDataRedactor.redact($0, policy: redactionPolicy).didRedact },
+            wikilinks: item.wikilinks
+        )
         let stamp = Self.dayFormatter.string(from: date)
-        let line = "\(item.formattedBullet) _(pinned \(stamp))_"
+        let line = "\(safeItem.formattedBullet) _(pinned \(stamp))_"
         if !existing.hasSuffix("\n") {
             existing += "\n"
         }
@@ -246,10 +277,11 @@ public final class MarkdownVaultStore: @unchecked Sendable {
             existing += "\n## Pinned Engrams\n"
         }
         existing += "\(line)\n"
-        return try saveDocument(relativePath: rel, content: existing)
+        let saved = try saveDocumentWithRedaction(relativePath: rel, content: existing)
+        return (saved.document, SensitiveDataRedactor.mergeFindings([redContent, saved.redaction]))
     }
 
-    /// Appends a structured episodic turn entry to `logbook/YYYY-MM-DD.md`.
+    /// Appends a structured episodic turn entry to `logbook/YYYY-MM-DD.md`, redacting sensitive info before persistence.
     @discardableResult
     public func appendLogbookEntry(
         userPrompt: String,
@@ -262,6 +294,30 @@ public final class MarkdownVaultStore: @unchecked Sendable {
         recalledPaths: [String],
         date: Date = Date()
     ) throws -> String {
+        try appendLogbookEntryWithRedaction(
+            userPrompt: userPrompt,
+            assistantReply: assistantReply,
+            providerName: providerName,
+            modelName: modelName,
+            projectTag: projectTag,
+            extractedItems: extractedItems,
+            sessionTranscriptPath: sessionTranscriptPath,
+            recalledPaths: recalledPaths,
+            date: date
+        ).relativePath
+    }
+
+    public func appendLogbookEntryWithRedaction(
+        userPrompt: String,
+        assistantReply: String,
+        providerName: String,
+        modelName: String,
+        projectTag: String,
+        extractedItems: [ExtractedMemoryItem],
+        sessionTranscriptPath: String?,
+        recalledPaths: [String],
+        date: Date = Date()
+    ) throws -> (relativePath: String, redaction: RedactionResult) {
         try ensureVaultStructure()
         let dayString = Self.dayFormatter.string(from: date)
         let timeString = Self.timeFormatter.string(from: date)
@@ -285,20 +341,37 @@ public final class MarkdownVaultStore: @unchecked Sendable {
             """
         }
 
-        let cleanPrompt = Self.singleLineSummary(userPrompt, maxLength: 180)
-        let cleanReply = Self.singleLineSummary(assistantReply, maxLength: 320)
-        let normalizedProject = Self.slugifyTag(projectTag)
+        // Redact raw prompt, reply, and extracted bullets BEFORE summarizing/truncating so partial secrets never survive truncation!
+        let redPrompt = SensitiveDataRedactor.redact(userPrompt, policy: redactionPolicy)
+        let redReply = SensitiveDataRedactor.redact(assistantReply, policy: redactionPolicy)
+        var redactionReports: [RedactionResult] = [redPrompt, redReply]
 
+        let cleanPrompt = Self.singleLineSummary(redPrompt.redactedText, maxLength: 180)
+        let cleanReply = Self.singleLineSummary(redReply.redactedText, maxLength: 320)
+        let normalizedProject = Self.slugifyTag(SensitiveDataRedactor.redactString(projectTag, policy: redactionPolicy))
+
+        var safeItems: [ExtractedMemoryItem] = []
         var allTags = Set<String>()
         if !normalizedProject.isEmpty {
             allTags.insert(normalizedProject)
         }
         allTags.insert(Self.slugifyTag(providerName))
         for item in extractedItems {
-            for t in item.tags {
-                let s = Self.slugifyTag(t)
-                if !s.isEmpty { allTags.insert(s) }
+            let redItem = SensitiveDataRedactor.redact(item.content, policy: redactionPolicy)
+            redactionReports.append(redItem)
+            let safeTags = item.tags.compactMap { rawTag -> String? in
+                guard !SensitiveDataRedactor.redact(rawTag, policy: redactionPolicy).didRedact else { return nil }
+                let s = Self.slugifyTag(rawTag)
+                return s.isEmpty ? nil : s
             }
+            for t in safeTags { allTags.insert(t) }
+            safeItems.append(ExtractedMemoryItem(
+                id: item.id,
+                kind: item.kind,
+                content: redItem.redactedText,
+                tags: safeTags,
+                wikilinks: item.wikilinks
+            ))
         }
         let sortedTags = allTags.filter { !$0.isEmpty }.sorted()
         let tagLine = sortedTags.isEmpty ? "" : sortedTags.map { "#\($0)" }.joined(separator: " ")
@@ -316,18 +389,23 @@ public final class MarkdownVaultStore: @unchecked Sendable {
         }
         entry += "- Ask: \(cleanPrompt)\n"
         entry += "- Outcome: \(cleanReply)\n"
-        for item in extractedItems {
+        for item in safeItems {
             entry += "\(item.formattedBullet)\n"
         }
 
         existing += entry
-        _ = try saveDocument(relativePath: relPath, content: existing)
-        return relPath
+        let saved = try saveDocumentWithRedaction(relativePath: relPath, content: existing)
+        redactionReports.append(saved.redaction)
+        return (relPath, SensitiveDataRedactor.mergeFindings(redactionReports))
     }
 
-    /// Saves or updates a readable full Markdown transcript for a session under `sessions/`.
+    /// Saves or updates a readable full Markdown transcript for a session under `sessions/`, redacting all sensitive info.
     @discardableResult
     public func saveSessionTranscript(_ session: ChatSession) throws -> String {
+        try saveSessionTranscriptWithRedaction(session).relativePath
+    }
+
+    public func saveSessionTranscriptWithRedaction(_ session: ChatSession) throws -> (relativePath: String, redaction: RedactionResult) {
         try ensureVaultStructure()
         let relPath: String
         if let existing = session.transcriptRelativePath, !existing.isEmpty {
@@ -343,14 +421,19 @@ public final class MarkdownVaultStore: @unchecked Sendable {
         let proj = Self.slugifyTag(session.projectTag)
         if !proj.isEmpty { tags.append(proj) }
 
+        let safeTitle = SensitiveDataRedactor.redactString(
+            session.title.replacingOccurrences(of: "\n", with: " "),
+            policy: redactionPolicy
+        )
+
         var md = """
         ---
-        title: \(session.title.replacingOccurrences(of: "\n", with: " "))
+        title: \(safeTitle)
         date: \(dayStr)
         tags: [\(tags.joined(separator: ", "))]
         ---
 
-        # \(session.title)
+        # \(safeTitle)
 
         - Created: \(Self.isoFormatter.string(from: session.createdAt))
         - Updated: \(Self.isoFormatter.string(from: session.updatedAt))
@@ -374,11 +457,11 @@ public final class MarkdownVaultStore: @unchecked Sendable {
             }
         }
 
-        _ = try saveDocument(relativePath: relPath, content: md)
-        return relPath
+        let saved = try saveDocumentWithRedaction(relativePath: relPath, content: md)
+        return (relPath, saved.redaction)
     }
 
-    /// Creates or appends distilled semantic items into `topics/<slug>.md`.
+    /// Creates or appends distilled semantic items into `topics/<slug>.md`, redacting sensitive info first.
     @discardableResult
     public func upsertTopicNote(
         topicTitle: String,
@@ -388,7 +471,10 @@ public final class MarkdownVaultStore: @unchecked Sendable {
         date: Date = Date()
     ) throws -> EngramDocument {
         try ensureVaultStructure()
-        let slug = Self.slugifyTag(topicTitle)
+        let safeTitle = SensitiveDataRedactor.redactString(topicTitle, policy: redactionPolicy)
+        let safeBullets = bullets.map { SensitiveDataRedactor.redactString($0, policy: redactionPolicy) }
+        let safeTags = tags.filter { !SensitiveDataRedactor.redact($0, policy: redactionPolicy).didRedact }
+        let slug = Self.slugifyTag(safeTitle)
         let safeSlug = slug.isEmpty ? "general-notes" : slug
         let relPath = "topics/\(safeSlug).md"
         let dayStr = Self.dayFormatter.string(from: date)
@@ -397,7 +483,7 @@ public final class MarkdownVaultStore: @unchecked Sendable {
             var updated = existing.content
             if !updated.hasSuffix("\n") { updated += "\n" }
             let existingLines = Set(updated.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) })
-            let fresh = bullets.filter { !existingLines.contains($0.trimmingCharacters(in: .whitespaces)) }
+            let fresh = safeBullets.filter { !existingLines.contains($0.trimmingCharacters(in: .whitespaces)) }
             if !fresh.isEmpty {
                 updated += "\n## Consolidated \(dayStr)\n"
                 for bullet in fresh {
@@ -407,19 +493,19 @@ public final class MarkdownVaultStore: @unchecked Sendable {
             }
             return try saveDocument(relativePath: relPath, content: updated)
         } else {
-            let cleanTags = Array(Set([safeSlug] + tags.map(Self.slugifyTag).filter { !$0.isEmpty })).sorted()
+            let cleanTags = Array(Set([safeSlug] + safeTags.map(Self.slugifyTag).filter { !$0.isEmpty })).sorted()
             var body = """
             ---
-            title: \(topicTitle)
+            title: \(safeTitle)
             date: \(dayStr)
             pinned: \(pinned ? "true" : "false")
             tags: [\(cleanTags.joined(separator: ", "))]
             ---
 
-            # \(topicTitle)
+            # \(safeTitle)
 
             """
-            for bullet in bullets {
+            for bullet in safeBullets {
                 let normalized = bullet.hasPrefix("- ") ? bullet : "- \(bullet)"
                 body += "\(normalized)\n"
             }

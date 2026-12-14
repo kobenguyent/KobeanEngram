@@ -246,6 +246,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var recalledMemoryPaths: [String]
     public var recalledSummary: [RecallHitSnapshot]
     public var loggedToPath: String?
+    public var redactedItemCount: Int
+    public var redactionSummary: String?
 
     public init(
         id: UUID = UUID(),
@@ -257,7 +259,9 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         modelName: String? = nil,
         recalledMemoryPaths: [String] = [],
         recalledSummary: [RecallHitSnapshot] = [],
-        loggedToPath: String? = nil
+        loggedToPath: String? = nil,
+        redactedItemCount: Int = 0,
+        redactionSummary: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -269,6 +273,30 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.recalledMemoryPaths = recalledMemoryPaths
         self.recalledSummary = recalledSummary
         self.loggedToPath = loggedToPath
+        self.redactedItemCount = redactedItemCount
+        self.redactionSummary = redactionSummary
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, content, timestamp, providerID, providerName, modelName
+        case recalledMemoryPaths, recalledSummary, loggedToPath
+        case redactedItemCount, redactionSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.role = try c.decode(ChatRole.self, forKey: .role)
+        self.content = try c.decode(String.self, forKey: .content)
+        self.timestamp = try c.decode(Date.self, forKey: .timestamp)
+        self.providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        self.providerName = try c.decodeIfPresent(String.self, forKey: .providerName)
+        self.modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
+        self.recalledMemoryPaths = try c.decodeIfPresent([String].self, forKey: .recalledMemoryPaths) ?? []
+        self.recalledSummary = try c.decodeIfPresent([RecallHitSnapshot].self, forKey: .recalledSummary) ?? []
+        self.loggedToPath = try c.decodeIfPresent(String.self, forKey: .loggedToPath)
+        self.redactedItemCount = try c.decodeIfPresent(Int.self, forKey: .redactedItemCount) ?? 0
+        self.redactionSummary = try c.decodeIfPresent(String.self, forKey: .redactionSummary)
     }
 }
 

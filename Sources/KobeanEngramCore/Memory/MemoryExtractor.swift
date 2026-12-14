@@ -39,11 +39,16 @@ public enum MemoryExtractor {
     }
 
     /// Extracts durable memories from a completed user/assistant turn without requiring an extra LLM call.
+    /// Sensitive info is automatically redacted BEFORE extraction so secrets never enter bullets or tags.
     public static func extractFromTurn(
         userPrompt: String,
         assistantReply: String,
-        projectTag: String = ""
+        projectTag: String = "",
+        redactionPolicy: RedactionPolicy = RedactionPolicy()
     ) -> [ExtractedMemoryItem] {
+        let safeUserPrompt = SensitiveDataRedactor.redactString(userPrompt, policy: redactionPolicy)
+        let safeAssistantReply = SensitiveDataRedactor.redactString(assistantReply, policy: redactionPolicy)
+
         var items: [ExtractedMemoryItem] = []
         var seen = Set<String>()
 
@@ -55,13 +60,13 @@ public enum MemoryExtractor {
         }
 
         // 1. Explicit <engram_note type="..." tags="...">...</engram_note> emitted by the AI
-        for note in parseExplicitEngramNotes(from: assistantReply) {
+        for note in parseExplicitEngramNotes(from: safeAssistantReply, redactionPolicy: redactionPolicy) {
             appendUnique(note)
         }
 
         // 2. Deterministic preference / rule / decision extraction from the user's prompt
-        let userSentences = splitIntoCandidateLines(userPrompt)
-        let baseTags = deriveTags(from: userPrompt + " " + assistantReply, projectTag: projectTag)
+        let userSentences = splitIntoCandidateLines(safeUserPrompt)
+        let baseTags = deriveTags(from: safeUserPrompt + " " + safeAssistantReply, projectTag: projectTag)
 
         for sentence in userSentences {
             let lower = sentence.lowercased()
@@ -82,7 +87,7 @@ public enum MemoryExtractor {
         }
 
         // 3. Deterministic fix / decision / todo extraction from the assistant's reply
-        let cleanReply = stripEngramNoteTags(from: assistantReply)
+        let cleanReply = stripEngramNoteTags(from: safeAssistantReply)
         let replyLines = splitIntoCandidateLines(cleanReply)
         for line in replyLines {
             let lower = line.lowercased()
@@ -103,7 +108,11 @@ public enum MemoryExtractor {
     }
 
     /// Parses explicit `<engram_note type="Decision" tags="swift,ui">...</engram_note>` markers.
-    public static func parseExplicitEngramNotes(from text: String) -> [ExtractedMemoryItem] {
+    public static func parseExplicitEngramNotes(
+        from text: String,
+        redactionPolicy: RedactionPolicy = RedactionPolicy()
+    ) -> [ExtractedMemoryItem] {
+        let safeText = SensitiveDataRedactor.redactString(text, policy: redactionPolicy)
         guard let regex = try? NSRegularExpression(
             pattern: "<engram_note\\s*([^>]*)>(.*?)</engram_note>",
             options: [.dotMatchesLineSeparators, .caseInsensitive]
@@ -111,15 +120,15 @@ public enum MemoryExtractor {
             return []
         }
 
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let range = NSRange(safeText.startIndex..<safeText.endIndex, in: safeText)
         var results: [ExtractedMemoryItem] = []
 
-        for match in regex.matches(in: text, range: range) {
-            guard let attrRange = Range(match.range(at: 1), in: text),
-                  let bodyRange = Range(match.range(at: 2), in: text) else { continue }
+        for match in regex.matches(in: safeText, range: range) {
+            guard let attrRange = Range(match.range(at: 1), in: safeText),
+                  let bodyRange = Range(match.range(at: 2), in: safeText) else { continue }
 
-            let attrs = String(text[attrRange])
-            let body = cleanBullet(String(text[bodyRange]))
+            let attrs = String(safeText[attrRange])
+            let body = cleanBullet(String(safeText[bodyRange]))
             guard !body.isEmpty else { continue }
 
             let typeValue = extractAttribute("type", from: attrs)?.lowercased() ?? "fact"
@@ -151,13 +160,15 @@ public enum MemoryExtractor {
     /// into structured semantic topic notes (`topics/*.md`) and core rules (`MEMORY.md`).
     public static func buildDistillationPrompt(
         episodicExcerpt: String,
-        existingTopicNames: [String]
+        existingTopicNames: [String],
+        redactionPolicy: RedactionPolicy = RedactionPolicy()
     ) -> String {
+        let safeExcerpt = SensitiveDataRedactor.redactString(episodicExcerpt, policy: redactionPolicy)
         let topicsList = existingTopicNames.isEmpty ? "(none yet)" : existingTopicNames.joined(separator: ", ")
         return """
         You are the memory consolidation module of KobeanEngram.
         Review the episodic daily logbook below and distill ONLY durable, reusable knowledge into clean semantic topic notes.
-        Skip transient chatter. If newer entries override older ones, keep only the newest truth.
+        Skip transient chatter and NEVER include passwords, API keys, tokens, or personal data. If newer entries override older ones, keep only the newest truth.
 
         Existing topic files: \(topicsList)
 
@@ -174,13 +185,17 @@ public enum MemoryExtractor {
         - Rule: <optional standing cross-project rule for MEMORY.md, or leave empty>
 
         === EPISODIC LOGBOOK ===
-        \(episodicExcerpt)
+        \(safeExcerpt)
         """
     }
 
     /// Parses the LLM distillation output into structured `DistillationProposal`s ready to write to `topics/*.md`.
-    public static func parseDistillationOutput(_ output: String) -> [DistillationProposal] {
-        let lines = output.components(separatedBy: .newlines)
+    public static func parseDistillationOutput(
+        _ output: String,
+        redactionPolicy: RedactionPolicy = RedactionPolicy()
+    ) -> [DistillationProposal] {
+        let safeOutput = SensitiveDataRedactor.redactString(output, policy: redactionPolicy)
+        let lines = safeOutput.components(separatedBy: .newlines)
         var proposals: [DistillationProposal] = []
         var currentTitle: String?
         var currentTags: [String] = []

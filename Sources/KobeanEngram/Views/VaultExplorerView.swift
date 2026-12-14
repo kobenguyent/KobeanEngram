@@ -225,7 +225,7 @@ public struct VaultExplorerView: View {
 
                     Button {
                         appState.saveVaultDocument(relativePath: doc.relativePath, content: editorContent)
-                        isDirty = false
+                        loadSelectedDocumentIntoEditor()
                     } label: {
                         Label("Save", systemImage: "checkmark.circle")
                     }

@@ -3,6 +3,7 @@ import Foundation
 public struct AppSettings: Codable, Equatable, Sendable {
     public var vaultPath: String
     public var recall: RecallConfiguration
+    public var redaction: RedactionPolicy
     public var githubRepository: String
     public var checkUpdatesOnLaunch: Bool
     public var includePrereleases: Bool
@@ -11,6 +12,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(
         vaultPath: String = AppSettings.defaultVaultPath(),
         recall: RecallConfiguration = RecallConfiguration(),
+        redaction: RedactionPolicy = RedactionPolicy(),
         githubRepository: String = AppSettings.defaultGitHubRepository(),
         checkUpdatesOnLaunch: Bool = true,
         includePrereleases: Bool = false,
@@ -18,10 +20,32 @@ public struct AppSettings: Codable, Equatable, Sendable {
     ) {
         self.vaultPath = vaultPath
         self.recall = recall
+        self.redaction = redaction
         self.githubRepository = githubRepository
         self.checkUpdatesOnLaunch = checkUpdatesOnLaunch
         self.includePrereleases = includePrereleases
         self.defaultWorkingDirectory = defaultWorkingDirectory
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case vaultPath
+        case recall
+        case redaction
+        case githubRepository
+        case checkUpdatesOnLaunch
+        case includePrereleases
+        case defaultWorkingDirectory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.vaultPath = try container.decodeIfPresent(String.self, forKey: .vaultPath) ?? Self.defaultVaultPath()
+        self.recall = try container.decodeIfPresent(RecallConfiguration.self, forKey: .recall) ?? RecallConfiguration()
+        self.redaction = try container.decodeIfPresent(RedactionPolicy.self, forKey: .redaction) ?? RedactionPolicy()
+        self.githubRepository = try container.decodeIfPresent(String.self, forKey: .githubRepository) ?? Self.defaultGitHubRepository()
+        self.checkUpdatesOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .checkUpdatesOnLaunch) ?? true
+        self.includePrereleases = try container.decodeIfPresent(Bool.self, forKey: .includePrereleases) ?? false
+        self.defaultWorkingDirectory = try container.decodeIfPresent(String.self, forKey: .defaultWorkingDirectory) ?? ""
     }
 
     public static func defaultVaultPath() -> String {

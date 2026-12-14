@@ -340,6 +340,19 @@ public struct ChatWorkspaceView: View {
                             .buttonStyle(.plain)
                         }
 
+                        if msg.redactedItemCount > 0 {
+                            Label(
+                                "Redacted \(msg.redactedItemCount)",
+                                systemImage: "lock.shield.fill"
+                            )
+                            .font(.caption2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.teal.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.teal)
+                            .help("Redacted before saving to memory: \(msg.redactionSummary ?? "sensitive info")")
+                        }
+
                         Spacer()
 
                         Button {
@@ -446,7 +459,7 @@ public struct ChatWorkspaceView: View {
             }
 
             HStack {
-                Text("⌘⏎ to send · Auto-logging \(appState.settings.recall.autoRecordLogbook ? "ON" : "OFF") → \(appState.settings.vaultPath)")
+                Text("⌘⏎ to send · Auto-logging \(appState.settings.recall.autoRecordLogbook ? "ON" : "OFF") · Redaction \(appState.settings.redaction.enabled ? "ON" : "OFF") → \(appState.settings.vaultPath)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

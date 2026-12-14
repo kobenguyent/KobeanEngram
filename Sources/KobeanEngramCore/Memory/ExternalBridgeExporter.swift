@@ -54,7 +54,8 @@ public enum ExternalBridgeExporter {
         }
 
         let targetURL = store.rootURL.appendingPathComponent("ENGRAM_CONTEXT.md")
-        try out.joined(separator: "\n").write(to: targetURL, atomically: true, encoding: .utf8)
+        let sanitized = SensitiveDataRedactor.redactString(out.joined(separator: "\n"), policy: store.redactionPolicy)
+        try sanitized.write(to: targetURL, atomically: true, encoding: .utf8)
         return targetURL
     }
 }

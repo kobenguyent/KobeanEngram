@@ -98,7 +98,7 @@ public final class AppState: ObservableObject {
 
         self.settings = loadedSettings
         self.providers = loadedProviders
-        self.vaultStore = MarkdownVaultStore(rootPath: loadedSettings.vaultPath)
+        self.vaultStore = MarkdownVaultStore(rootPath: loadedSettings.vaultPath, redactionPolicy: loadedSettings.redaction)
 
         if loadedSessions.isEmpty {
             let initial = ChatSession(
@@ -146,9 +146,21 @@ public final class AppState: ObservableObject {
     // MARK: - Persistence
 
     public func persistState() {
+        vaultStore.redactionPolicy = settings.redaction
         Self.saveJSON(settings, to: supportDir.appendingPathComponent("settings.json"))
         Self.saveJSON(providers, to: supportDir.appendingPathComponent("providers.json"))
-        Self.saveJSON(sessions, to: supportDir.appendingPathComponent("sessions.json"))
+        // Redact sensitive info BEFORE persisting session history to sessions.json on disk!
+        let sanitizedSessions = sessions.map { session -> ChatSession in
+            var copy = session
+            copy.title = SensitiveDataRedactor.redactString(copy.title, policy: settings.redaction)
+            copy.messages = copy.messages.map { msg in
+                var m = msg
+                m.content = SensitiveDataRedactor.redactString(m.content, policy: settings.redaction)
+                return m
+            }
+            return copy
+        }
+        Self.saveJSON(sanitizedSessions, to: supportDir.appendingPathComponent("sessions.json"))
     }
 
     private static func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
@@ -170,7 +182,7 @@ public final class AppState: ObservableObject {
     // MARK: - Vault & Cognitive Recall
 
     public func reloadVault() {
-        vaultStore = MarkdownVaultStore(rootPath: settings.vaultPath)
+        vaultStore = MarkdownVaultStore(rootPath: settings.vaultPath, redactionPolicy: settings.redaction)
         do {
             let stats = try recallEngine.rebuild(from: vaultStore)
             vaultDocuments = recallEngine.allDocuments()
@@ -192,10 +204,15 @@ public final class AppState: ObservableObject {
 
     public func saveVaultDocument(relativePath: String, content: String) {
         do {
-            _ = try vaultStore.saveDocument(relativePath: relativePath, content: content)
+            vaultStore.redactionPolicy = settings.redaction
+            let result = try vaultStore.saveDocumentWithRedaction(relativePath: relativePath, content: content)
             reloadVault()
             _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
-            flashStatus("Saved \(relativePath) & refreshed recall index")
+            if result.redaction.didRedact {
+                flashStatus("Saved \(relativePath) — redacted \(result.redaction.totalRedactions) sensitive item(s) (\(result.redaction.summaryDescription))")
+            } else {
+                flashStatus("Saved \(relativePath) & refreshed recall index")
+            }
         } catch {
             flashStatus("Save failed: \(error.localizedDescription)")
         }
@@ -231,14 +248,21 @@ public final class AppState: ObservableObject {
     public func rememberCoreFact(_ text: String, kind: MemoryItemKind = .rule) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        vaultStore.redactionPolicy = settings.redaction
+        let redResult = SensitiveDataRedactor.redact(trimmed, policy: settings.redaction)
         let proj = currentSession?.projectTag ?? ""
-        let tags = MemoryExtractor.deriveTags(from: trimmed, projectTag: proj)
-        let item = ExtractedMemoryItem(kind: kind, content: trimmed, tags: tags)
+        let tags = MemoryExtractor.deriveTags(from: redResult.redactedText, projectTag: proj)
+        let item = ExtractedMemoryItem(kind: kind, content: redResult.redactedText, tags: tags)
         do {
-            _ = try vaultStore.appendCoreMemory(item: item)
+            let saved = try vaultStore.appendCoreMemoryWithRedaction(item: item)
+            let merged = SensitiveDataRedactor.mergeFindings([redResult, saved.redaction])
             reloadVault()
             _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
-            flashStatus("Pinned to MEMORY.md")
+            if merged.didRedact {
+                flashStatus("Pinned to MEMORY.md — redacted \(merged.totalRedactions) sensitive item(s) (\(merged.summaryDescription))")
+            } else {
+                flashStatus("Pinned to MEMORY.md")
+            }
         } catch {
             flashStatus("Failed to save memory: \(error.localizedDescription)")
         }
@@ -429,14 +453,20 @@ public final class AppState: ObservableObject {
         // Handle built-in slash commands locally without wasting tokens
         if prompt.lowercased().hasPrefix("/remember ") {
             let fact = String(prompt.dropFirst("/remember ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let redFact = SensitiveDataRedactor.redact(fact, policy: settings.redaction)
             rememberCoreFact(fact, kind: .rule)
-            sessions[sessionIdx].messages.append(ChatMessage(role: .user, content: prompt))
+            sessions[sessionIdx].messages.append(ChatMessage(
+                role: .user,
+                content: SensitiveDataRedactor.redactString(prompt, policy: settings.redaction)
+            ))
             sessions[sessionIdx].messages.append(ChatMessage(
                 role: .assistant,
-                content: "Pinned to **MEMORY.md** so every AI provider will recall this across all future sessions:\n\n> \(fact)",
+                content: "Pinned to **MEMORY.md** so every AI provider will recall this across all future sessions:\n\n> \(redFact.redactedText)",
                 providerName: "KobeanEngram Vault",
                 modelName: "Core Memory",
-                loggedToPath: "MEMORY.md"
+                loggedToPath: "MEMORY.md",
+                redactedItemCount: redFact.totalRedactions,
+                redactionSummary: redFact.didRedact ? redFact.summaryDescription : nil
             ))
             persistState()
             return
@@ -481,9 +511,10 @@ public final class AppState: ObservableObject {
             return
         }
 
-        // Auto-name session from first user message
+        // Auto-name session from first user message (redacted so secrets never become session titles)
         if sessions[sessionIdx].messages.isEmpty || sessions[sessionIdx].title == "New Session" || sessions[sessionIdx].title == "First Engram Session" {
-            let compact = MarkdownVaultStore.singleLineSummary(prompt, maxLength: 48)
+            let safePrompt = SensitiveDataRedactor.redactString(prompt, policy: settings.redaction)
+            let compact = MarkdownVaultStore.singleLineSummary(safePrompt, maxLength: 48)
             sessions[sessionIdx].title = compact
         }
 
@@ -612,26 +643,34 @@ public final class AppState: ObservableObject {
         sessions[sIdx].updatedAt = Date()
 
         if settings.recall.autoRecordLogbook {
+            vaultStore.redactionPolicy = settings.redaction
             let extracted = MemoryExtractor.extractFromTurn(
                 userPrompt: userPrompt,
                 assistantReply: rawReply,
-                projectTag: sessions[sIdx].projectTag
+                projectTag: sessions[sIdx].projectTag,
+                redactionPolicy: settings.redaction
             )
             do {
-                let transcriptPath = try vaultStore.saveSessionTranscript(sessions[sIdx])
-                sessions[sIdx].transcriptRelativePath = transcriptPath
+                let transcriptSaved = try vaultStore.saveSessionTranscriptWithRedaction(sessions[sIdx])
+                sessions[sIdx].transcriptRelativePath = transcriptSaved.relativePath
 
-                let logbookPath = try vaultStore.appendLogbookEntry(
+                let logbookSaved = try vaultStore.appendLogbookEntryWithRedaction(
                     userPrompt: userPrompt,
                     assistantReply: cleanReply.isEmpty ? rawReply : cleanReply,
                     providerName: provider.name,
                     modelName: provider.model,
                     projectTag: sessions[sIdx].projectTag,
                     extractedItems: extracted,
-                    sessionTranscriptPath: transcriptPath,
+                    sessionTranscriptPath: transcriptSaved.relativePath,
                     recalledPaths: recalledPaths
                 )
-                sessions[sIdx].messages[mIdx].loggedToPath = logbookPath
+                let mergedRedaction = SensitiveDataRedactor.mergeFindings([logbookSaved.redaction])
+                sessions[sIdx].messages[mIdx].loggedToPath = logbookSaved.relativePath
+                sessions[sIdx].messages[mIdx].redactedItemCount = mergedRedaction.totalRedactions
+                sessions[sIdx].messages[mIdx].redactionSummary = mergedRedaction.didRedact ? mergedRedaction.summaryDescription : nil
+                if mergedRedaction.didRedact {
+                    flashStatus("Protected memory: redacted \(mergedRedaction.totalRedactions) sensitive item(s) (\(mergedRedaction.summaryDescription))")
+                }
                 reloadVault()
                 _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
             } catch {
@@ -662,7 +701,8 @@ public final class AppState: ObservableObject {
         let existingTopics = vaultDocuments.filter { $0.tier == .semantic }.map(\.title)
         let prompt = MemoryExtractor.buildDistillationPrompt(
             episodicExcerpt: excerpt,
-            existingTopicNames: existingTopics
+            existingTopicNames: existingTopics,
+            redactionPolicy: settings.redaction
         )
 
         let req = ProviderTurnRequest(
@@ -675,7 +715,7 @@ public final class AppState: ObservableObject {
 
         do {
             let output = try await providerRouter.streamTurn(req) { _ in }
-            let proposals = MemoryExtractor.parseDistillationOutput(output)
+            let proposals = MemoryExtractor.parseDistillationOutput(output, redactionPolicy: settings.redaction)
             guard !proposals.isEmpty else {
                 flashStatus("Distillation finished — no new durable topic updates needed.")
                 return
