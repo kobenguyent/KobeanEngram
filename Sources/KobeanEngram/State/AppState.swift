@@ -1,0 +1,783 @@
+import AppKit
+import Combine
+import Foundation
+import KobeanEngramCore
+import SwiftUI
+
+public enum SidebarDestination: String, Hashable, CaseIterable, Identifiable {
+    case chat
+    case vault
+    case providers
+    case settings
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .chat: return "AI Workspace"
+        case .vault: return "Memory Logbook"
+        case .providers: return "AI Providers"
+        case .settings: return "Settings & Brain"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .chat: return "bubble.left.and.text.bubble.right"
+        case .vault: return "book.pages"
+        case .providers: return "cpu"
+        case .settings: return "slider.horizontal.3"
+        }
+    }
+}
+
+public enum UpdateUIState: Equatable {
+    case idle
+    case checking
+    case upToDate(version: String)
+    case noReleases
+    case available(release: GitHubRelease, version: SemanticVersion, asset: GitHubReleaseAsset?)
+    case downloading(release: GitHubRelease, progress: Double)
+    case readyToInstall(downloaded: DownloadedUpdate)
+    case failed(message: String)
+}
+
+@MainActor
+public final class AppState: ObservableObject {
+    // Navigation & UI
+    @Published public var selectedDestination: SidebarDestination = .chat
+    @Published public var showRecallInspector: Bool = true
+    @Published public var showUpdateSheet: Bool = false
+    @Published public var statusBannerMessage: String?
+
+    // Settings & Persistence
+    @Published public var settings: AppSettings
+    @Published public var providers: [AIProviderConfig]
+    @Published public var probeResults: [String: LocalProviderProbeResult] = [:]
+    @Published public var sessions: [ChatSession]
+    @Published public var selectedSessionID: UUID?
+
+    // Chat Streaming State
+    @Published public var isGenerating: Bool = false
+    @Published public var isDistilling: Bool = false
+    @Published public var activeRecallBundle: RecallBundle?
+    @Published public var inspectedMessageRecall: [RecallHitSnapshot]?
+    @Published public var chatErrorMessage: String?
+
+    // Vault State
+    @Published public var vaultDocuments: [EngramDocument] = []
+    @Published public var vaultStats: VaultStats = VaultStats()
+    @Published public var selectedDocumentPath: String?
+
+    // Updates
+    @Published public var updateState: UpdateUIState = .idle
+
+    // Services
+    public private(set) var vaultStore: MarkdownVaultStore
+    public let recallEngine = TemporalRecallEngine()
+    public let secretStore = KeychainSecretStore.shared
+    public let providerRouter = UnifiedProviderRouter()
+    public let updateService = UpdateService()
+
+    private var generationTask: Task<Void, Never>?
+    private let supportDir: URL
+
+    public init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
+        let dir = appSupport.appendingPathComponent("KobeanEngram", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.supportDir = dir
+
+        let loadedSettings = Self.loadJSON(AppSettings.self, from: dir.appendingPathComponent("settings.json"))
+            ?? AppSettings()
+        let loadedProviders = Self.loadJSON([AIProviderConfig].self, from: dir.appendingPathComponent("providers.json"))
+            ?? AIProviderConfig.defaultProviders()
+        let loadedSessions = Self.loadJSON([ChatSession].self, from: dir.appendingPathComponent("sessions.json"))
+            ?? []
+
+        self.settings = loadedSettings
+        self.providers = loadedProviders
+        self.vaultStore = MarkdownVaultStore(rootPath: loadedSettings.vaultPath)
+
+        if loadedSessions.isEmpty {
+            let initial = ChatSession(
+                title: "First Engram Session",
+                workingDirectory: loadedSettings.defaultWorkingDirectory,
+                activeProviderID: loadedProviders.first?.id ?? "provider-ollama"
+            )
+            self.sessions = [initial]
+            self.selectedSessionID = initial.id
+        } else {
+            self.sessions = loadedSessions
+            self.selectedSessionID = loadedSessions.first?.id
+        }
+
+        reloadVault()
+
+        Task {
+            await refreshProviders()
+            if settings.checkUpdatesOnLaunch {
+                await checkForUpdates(userInitiated: false)
+            }
+        }
+    }
+
+    // MARK: - Computed Helpers
+
+    public var currentSessionIndex: Int? {
+        guard let id = selectedSessionID else { return nil }
+        return sessions.firstIndex(where: { $0.id == id })
+    }
+
+    public var currentSession: ChatSession? {
+        guard let idx = currentSessionIndex else { return nil }
+        return sessions[idx]
+    }
+
+    public var activeProvider: AIProviderConfig? {
+        if let session = currentSession,
+           let matched = providers.first(where: { $0.id == session.activeProviderID }) {
+            return matched
+        }
+        return providers.first
+    }
+
+    // MARK: - Persistence
+
+    public func persistState() {
+        Self.saveJSON(settings, to: supportDir.appendingPathComponent("settings.json"))
+        Self.saveJSON(providers, to: supportDir.appendingPathComponent("providers.json"))
+        Self.saveJSON(sessions, to: supportDir.appendingPathComponent("sessions.json"))
+    }
+
+    private static func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(type, from: data)
+    }
+
+    private static func saveJSON<T: Encodable>(_ value: T, to url: URL) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(value) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    // MARK: - Vault & Cognitive Recall
+
+    public func reloadVault() {
+        vaultStore = MarkdownVaultStore(rootPath: settings.vaultPath)
+        do {
+            let stats = try recallEngine.rebuild(from: vaultStore)
+            vaultDocuments = recallEngine.allDocuments()
+            vaultStats = stats
+            if selectedDocumentPath == nil || !vaultDocuments.contains(where: { $0.relativePath == selectedDocumentPath }) {
+                selectedDocumentPath = vaultDocuments.first?.relativePath
+            }
+        } catch {
+            flashStatus("Vault error: \(error.localizedDescription)")
+        }
+    }
+
+    public func updateVaultPath(_ newPath: String) {
+        settings.vaultPath = newPath
+        persistState()
+        reloadVault()
+        flashStatus("Switched vault to \(newPath)")
+    }
+
+    public func saveVaultDocument(relativePath: String, content: String) {
+        do {
+            _ = try vaultStore.saveDocument(relativePath: relativePath, content: content)
+            reloadVault()
+            _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            flashStatus("Saved \(relativePath) & refreshed recall index")
+        } catch {
+            flashStatus("Save failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func createTopicNote(title: String, initialContent: String = "") {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let bullets = initialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ["- Fact: Created topic note for \(trimmed)."]
+            : initialContent.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        do {
+            let doc = try vaultStore.upsertTopicNote(topicTitle: trimmed, bullets: bullets)
+            reloadVault()
+            selectedDocumentPath = doc.relativePath
+            selectedDestination = .vault
+            flashStatus("Created \(doc.relativePath)")
+        } catch {
+            flashStatus("Could not create topic: \(error.localizedDescription)")
+        }
+    }
+
+    public func deleteVaultDocument(relativePath: String) {
+        do {
+            try vaultStore.deleteDocument(relativePath: relativePath)
+            reloadVault()
+            flashStatus("Deleted \(relativePath)")
+        } catch {
+            flashStatus("Delete failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func rememberCoreFact(_ text: String, kind: MemoryItemKind = .rule) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let proj = currentSession?.projectTag ?? ""
+        let tags = MemoryExtractor.deriveTags(from: trimmed, projectTag: proj)
+        let item = ExtractedMemoryItem(kind: kind, content: trimmed, tags: tags)
+        do {
+            _ = try vaultStore.appendCoreMemory(item: item)
+            reloadVault()
+            _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            flashStatus("Pinned to MEMORY.md")
+        } catch {
+            flashStatus("Failed to save memory: \(error.localizedDescription)")
+        }
+    }
+
+    public func exportExternalBridge() -> URL? {
+        do {
+            let url = try ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            flashStatus("Exported \(url.lastPathComponent) for external CLI tools")
+            return url
+        } catch {
+            flashStatus("Export failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func openVaultInFinder() {
+        try? vaultStore.ensureVaultStructure()
+        NSWorkspace.shared.open(vaultStore.rootURL)
+    }
+
+    // MARK: - Providers & Discovery
+
+    public func refreshProviders() async {
+        let probed = await LocalProviderDetector.probeAll(providers: providers, secretStore: secretStore)
+        self.probeResults = probed
+
+        var updated = providers
+        for idx in updated.indices {
+            let id = updated[idx].id
+            if let result = probed[id] {
+                if !result.discoveredModels.isEmpty {
+                    updated[idx].availableModels = result.discoveredModels
+                    if !result.discoveredModels.contains(updated[idx].model),
+                       let first = result.discoveredModels.first {
+                        updated[idx].model = first
+                    }
+                }
+                if let exe = result.resolvedExecutablePath, updated[idx].executablePath.isEmpty {
+                    updated[idx].executablePath = exe
+                }
+            }
+        }
+        providers = updated
+
+        // If the current session's active provider isn't ready yet, auto-switch to the first ready provider
+        if let idx = currentSessionIndex, sessions[idx].messages.isEmpty {
+            let curID = sessions[idx].activeProviderID
+            if probed[curID]?.authState != .ready,
+               let firstReady = providers.first(where: { probed[$0.id]?.authState == .ready }) {
+                sessions[idx].activeProviderID = firstReady.id
+            }
+        }
+        persistState()
+    }
+
+    public func updateProvider(_ provider: AIProviderConfig) {
+        if let idx = providers.firstIndex(where: { $0.id == provider.id }) {
+            providers[idx] = provider
+        } else {
+            providers.append(provider)
+        }
+        persistState()
+        Task { await refreshProviders() }
+    }
+
+    public func addCustomProvider(name: String, kind: ProviderKind, baseURL: String, model: String, executablePath: String, customArgs: String) {
+        let provider = AIProviderConfig(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? kind.displayName : name,
+            kind: kind,
+            baseURL: baseURL,
+            model: model.isEmpty ? (kind.defaultModels.first ?? "default") : model,
+            executablePath: executablePath,
+            customCLIArguments: customArgs
+        )
+        providers.append(provider)
+        persistState()
+        Task { await refreshProviders() }
+    }
+
+    public func removeProvider(id: String) {
+        providers.removeAll { $0.id == id }
+        secretStore.deleteAPIKey(forProviderID: id)
+        persistState()
+    }
+
+    public func saveAPIKey(_ key: String, forProviderID providerID: String) {
+        do {
+            try secretStore.saveAPIKey(key, forProviderID: providerID)
+            flashStatus("API key saved securely in macOS Keychain")
+            Task { await refreshProviders() }
+        } catch {
+            flashStatus("Keychain error: \(error.localizedDescription)")
+        }
+    }
+
+    public func launchCLIAuthenticationInTerminal(for provider: AIProviderConfig) {
+        let cmd = provider.kind.authTerminalCommand ?? provider.executablePath
+        guard !cmd.isEmpty else { return }
+        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(escaped)"
+        end tell
+        """
+        if let appleScript = NSAppleScript(source: script) {
+            var errorInfo: NSDictionary?
+            appleScript.executeAndReturnError(&errorInfo)
+            if errorInfo == nil {
+                flashStatus("Opened Terminal to authenticate \(provider.name)")
+            }
+        }
+    }
+
+    // MARK: - Sessions
+
+    public func createNewSession(workingDirectory: String? = nil) {
+        let preferredProvider = providers.first(where: { probeResults[$0.id]?.authState == .ready })?.id
+            ?? activeProvider?.id
+            ?? providers.first?.id
+            ?? "provider-ollama"
+        let dir = workingDirectory ?? settings.defaultWorkingDirectory
+        let tag = dir.isEmpty ? "" : MarkdownVaultStore.slugifyTag(URL(fileURLWithPath: dir).lastPathComponent)
+        let session = ChatSession(
+            title: "New Session",
+            workingDirectory: dir,
+            projectTag: tag,
+            activeProviderID: preferredProvider
+        )
+        sessions.insert(session, at: 0)
+        selectedSessionID = session.id
+        selectedDestination = .chat
+        activeRecallBundle = nil
+        inspectedMessageRecall = nil
+        persistState()
+    }
+
+    public func deleteSession(id: UUID) {
+        sessions.removeAll { $0.id == id }
+        if selectedSessionID == id {
+            selectedSessionID = sessions.first?.id
+        }
+        if sessions.isEmpty {
+            createNewSession()
+        } else {
+            persistState()
+        }
+    }
+
+    public func setSessionProvider(providerID: String) {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].activeProviderID = providerID
+        sessions[idx].updatedAt = Date()
+        persistState()
+    }
+
+    public func setSessionWorkingDirectory(_ path: String) {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].workingDirectory = path
+        if !path.isEmpty {
+            sessions[idx].projectTag = MarkdownVaultStore.slugifyTag(URL(fileURLWithPath: path).lastPathComponent)
+        }
+        persistState()
+    }
+
+    public func setSessionProjectTag(_ tag: String) {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].projectTag = MarkdownVaultStore.slugifyTag(tag)
+        persistState()
+    }
+
+    // MARK: - Send Message & Automatic Cognitive Logbook
+
+    public func stopGeneration() {
+        generationTask?.cancel()
+        generationTask = nil
+        isGenerating = false
+    }
+
+    public func sendMessage(_ rawInput: String) {
+        let prompt = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !isGenerating else { return }
+        guard let sessionIdx = currentSessionIndex else { return }
+
+        chatErrorMessage = nil
+
+        // Handle built-in slash commands locally without wasting tokens
+        if prompt.lowercased().hasPrefix("/remember ") {
+            let fact = String(prompt.dropFirst("/remember ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            rememberCoreFact(fact, kind: .rule)
+            sessions[sessionIdx].messages.append(ChatMessage(role: .user, content: prompt))
+            sessions[sessionIdx].messages.append(ChatMessage(
+                role: .assistant,
+                content: "Pinned to **MEMORY.md** so every AI provider will recall this across all future sessions:\n\n> \(fact)",
+                providerName: "KobeanEngram Vault",
+                modelName: "Core Memory",
+                loggedToPath: "MEMORY.md"
+            ))
+            persistState()
+            return
+        }
+
+        if prompt.lowercased().hasPrefix("/recall ") {
+            let query = String(prompt.dropFirst("/recall ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let bundle = recallEngine.recall(
+                query: query,
+                projectTag: sessions[sessionIdx].projectTag,
+                config: settings.recall
+            )
+            activeRecallBundle = bundle
+            showRecallInspector = true
+            let lines = bundle.hits.isEmpty
+                ? "No matching episodic or topic engrams found for `\(query)` (Core `MEMORY.md` is still active)."
+                : bundle.hits.map { hit in
+                    let pct = Int(hit.combinedScore * 100)
+                    let via = hit.viaAssociation ? " _(associated)_" : ""
+                    return "- **\(hit.chunk.relativePath)** (\(pct)%\(via)): \(MarkdownVaultStore.singleLineSummary(hit.chunk.text, maxLength: 140))"
+                }.joined(separator: "\n")
+            sessions[sessionIdx].messages.append(ChatMessage(role: .user, content: prompt))
+            sessions[sessionIdx].messages.append(ChatMessage(
+                role: .assistant,
+                content: "### Recall Preview for \"\(query)\"\n\(lines)",
+                providerName: "KobeanEngram Recall",
+                modelName: "BM25 + Temporal Decay",
+                recalledMemoryPaths: bundle.hits.map(\.chunk.relativePath),
+                recalledSummary: bundle.hits.map { $0.toSnapshot() }
+            ))
+            persistState()
+            return
+        }
+
+        if prompt.lowercased() == "/distill" {
+            Task { await distillRecentLogbooks() }
+            return
+        }
+
+        guard let provider = activeProvider else {
+            chatErrorMessage = "No AI provider selected. Open AI Providers to configure one."
+            return
+        }
+
+        // Auto-name session from first user message
+        if sessions[sessionIdx].messages.isEmpty || sessions[sessionIdx].title == "New Session" || sessions[sessionIdx].title == "First Engram Session" {
+            let compact = MarkdownVaultStore.singleLineSummary(prompt, maxLength: 48)
+            sessions[sessionIdx].title = compact
+        }
+
+        // 1. Perform Cue-Triggered Cognitive Recall across the entire Markdown Vault!
+        let priorHistory = sessions[sessionIdx].messages
+        let projectTag = sessions[sessionIdx].projectTag
+        let workingDir = sessions[sessionIdx].workingDirectory
+        let recallBundle = recallEngine.recall(
+            query: prompt,
+            projectTag: projectTag,
+            config: settings.recall
+        )
+        self.activeRecallBundle = recallBundle
+        self.inspectedMessageRecall = nil
+
+        let userMsg = ChatMessage(role: .user, content: prompt)
+        let assistantID = UUID()
+        let placeholderAssistant = ChatMessage(
+            id: assistantID,
+            role: .assistant,
+            content: "",
+            providerID: provider.id,
+            providerName: provider.name,
+            modelName: provider.model,
+            recalledMemoryPaths: recallBundle.hits.map(\.chunk.relativePath),
+            recalledSummary: recallBundle.hits.map { $0.toSnapshot() }
+        )
+
+        sessions[sessionIdx].messages.append(userMsg)
+        sessions[sessionIdx].messages.append(placeholderAssistant)
+        sessions[sessionIdx].updatedAt = Date()
+        persistState()
+
+        var sysParts: [String] = []
+        if !provider.systemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sysParts.append(provider.systemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            sysParts.append("You are an intelligent, helpful AI assistant inside KobeanEngram. You have persistent cross-session memory backed by the user's local Markdown logbook.")
+        }
+        if !recallBundle.formattedPromptBlock.isEmpty {
+            sysParts.append(recallBundle.formattedPromptBlock)
+        }
+        let finalSystemPrompt = sysParts.joined(separator: "\n\n")
+        let apiKey = secretStore.resolveAPIKey(for: provider).key
+
+        let request = ProviderTurnRequest(
+            provider: provider,
+            apiKey: apiKey,
+            systemPrompt: finalSystemPrompt,
+            history: priorHistory,
+            userPrompt: prompt,
+            workingDirectory: workingDir
+        )
+
+        isGenerating = true
+        let sessionID = sessions[sessionIdx].id
+
+        generationTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let rawReply = try await self.providerRouter.streamTurn(request) { [weak self] delta in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.appendStreamDelta(delta, sessionID: sessionID, messageID: assistantID)
+                    }
+                }
+
+                await MainActor.run {
+                    let cleanReply = MemoryExtractor.stripEngramNoteTags(from: rawReply)
+                    self.finalizeAssistantTurn(
+                        sessionID: sessionID,
+                        messageID: assistantID,
+                        userPrompt: prompt,
+                        rawReply: rawReply,
+                        cleanReply: cleanReply,
+                        provider: provider,
+                        recalledPaths: recallBundle.hits.map(\.chunk.relativePath)
+                    )
+                    self.isGenerating = false
+                    self.generationTask = nil
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.isGenerating = false
+                    self.generationTask = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.chatErrorMessage = error.localizedDescription
+                    if let sIdx = self.sessions.firstIndex(where: { $0.id == sessionID }),
+                       let mIdx = self.sessions[sIdx].messages.firstIndex(where: { $0.id == assistantID }),
+                       self.sessions[sIdx].messages[mIdx].content.isEmpty {
+                        self.sessions[sIdx].messages[mIdx].content = "_Error: \(error.localizedDescription)_"
+                    }
+                    self.isGenerating = false
+                    self.generationTask = nil
+                    self.persistState()
+                }
+            }
+        }
+    }
+
+    private func appendStreamDelta(_ delta: String, sessionID: UUID, messageID: UUID) {
+        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let mIdx = sessions[sIdx].messages.firstIndex(where: { $0.id == messageID }) else {
+            return
+        }
+        sessions[sIdx].messages[mIdx].content += delta
+    }
+
+    private func finalizeAssistantTurn(
+        sessionID: UUID,
+        messageID: UUID,
+        userPrompt: String,
+        rawReply: String,
+        cleanReply: String,
+        provider: AIProviderConfig,
+        recalledPaths: [String]
+    ) {
+        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let mIdx = sessions[sIdx].messages.firstIndex(where: { $0.id == messageID }) else {
+            return
+        }
+
+        sessions[sIdx].messages[mIdx].content = cleanReply.isEmpty ? rawReply : cleanReply
+        sessions[sIdx].updatedAt = Date()
+
+        if settings.recall.autoRecordLogbook {
+            let extracted = MemoryExtractor.extractFromTurn(
+                userPrompt: userPrompt,
+                assistantReply: rawReply,
+                projectTag: sessions[sIdx].projectTag
+            )
+            do {
+                let transcriptPath = try vaultStore.saveSessionTranscript(sessions[sIdx])
+                sessions[sIdx].transcriptRelativePath = transcriptPath
+
+                let logbookPath = try vaultStore.appendLogbookEntry(
+                    userPrompt: userPrompt,
+                    assistantReply: cleanReply.isEmpty ? rawReply : cleanReply,
+                    providerName: provider.name,
+                    modelName: provider.model,
+                    projectTag: sessions[sIdx].projectTag,
+                    extractedItems: extracted,
+                    sessionTranscriptPath: transcriptPath,
+                    recalledPaths: recalledPaths
+                )
+                sessions[sIdx].messages[mIdx].loggedToPath = logbookPath
+                reloadVault()
+                _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            } catch {
+                flashStatus("Logbook write warning: \(error.localizedDescription)")
+            }
+        }
+        persistState()
+    }
+
+    // MARK: - AI Memory Consolidation ("Sleep / Distill")
+
+    public func distillRecentLogbooks() async {
+        guard !isDistilling, let provider = activeProvider else { return }
+        let logbooks = vaultDocuments.filter { $0.tier == .episodic }.prefix(3)
+        guard !logbooks.isEmpty else {
+            flashStatus("No daily logbook entries to distill yet.")
+            return
+        }
+
+        isDistilling = true
+        defer { isDistilling = false }
+
+        let excerpt = logbooks.map { doc in
+            let body = MarkdownVaultStore.stripFrontmatter(doc.content)
+            return "### \(doc.relativePath)\n" + String(body.suffix(3500))
+        }.joined(separator: "\n\n")
+
+        let existingTopics = vaultDocuments.filter { $0.tier == .semantic }.map(\.title)
+        let prompt = MemoryExtractor.buildDistillationPrompt(
+            episodicExcerpt: excerpt,
+            existingTopicNames: existingTopics
+        )
+
+        let req = ProviderTurnRequest(
+            provider: provider,
+            apiKey: secretStore.resolveAPIKey(for: provider).key,
+            systemPrompt: "You distill raw AI conversation logbooks into clean, structured semantic Markdown knowledge notes.",
+            history: [],
+            userPrompt: prompt
+        )
+
+        do {
+            let output = try await providerRouter.streamTurn(req) { _ in }
+            let proposals = MemoryExtractor.parseDistillationOutput(output)
+            guard !proposals.isEmpty else {
+                flashStatus("Distillation finished — no new durable topic updates needed.")
+                return
+            }
+
+            var writtenTopics: [String] = []
+            for proposal in proposals {
+                if !proposal.bullets.isEmpty {
+                    let doc = try vaultStore.upsertTopicNote(
+                        topicTitle: proposal.topicTitle,
+                        bullets: proposal.bullets,
+                        tags: proposal.tags
+                    )
+                    writtenTopics.append(doc.relativePath)
+                }
+                for rule in proposal.coreRuleCandidates {
+                    let cleaned = rule.replacingOccurrences(of: "- Rule:", with: "").trimmingCharacters(in: .whitespaces)
+                    if !cleaned.isEmpty {
+                        _ = try vaultStore.appendCoreMemory(item: ExtractedMemoryItem(kind: .rule, content: cleaned))
+                    }
+                }
+            }
+            reloadVault()
+            _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            flashStatus("Distilled memories into \(writtenTopics.joined(separator: ", "))")
+        } catch {
+            flashStatus("Distillation failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - GitHub Releases Auto-Update
+
+    public func checkForUpdates(userInitiated: Bool) async {
+        updateState = .checking
+        do {
+            let outcome = try await updateService.checkForUpdate(
+                repository: settings.githubRepository,
+                currentVersionString: AppSettings.currentAppVersion(),
+                includePrereleases: settings.includePrereleases
+            )
+            switch outcome {
+            case .updateAvailable(let release, let latestVersion, let asset):
+                updateState = .available(release: release, version: latestVersion, asset: asset)
+                if userInitiated {
+                    showUpdateSheet = true
+                }
+            case .upToDate(let current, _):
+                updateState = .upToDate(version: current.description)
+                if userInitiated {
+                    showUpdateSheet = true
+                }
+            case .noReleasesPublished:
+                updateState = .noReleases
+                if userInitiated {
+                    showUpdateSheet = true
+                }
+            }
+        } catch {
+            if userInitiated {
+                updateState = .failed(message: error.localizedDescription)
+                showUpdateSheet = true
+            } else {
+                updateState = .idle
+            }
+        }
+    }
+
+    public func downloadUpdate(release: GitHubRelease, asset: GitHubReleaseAsset?) async {
+        updateState = .downloading(release: release, progress: 0.02)
+        do {
+            let downloaded = try await updateService.downloadUpdate(release: release, asset: asset) { [weak self] progress in
+                Task { @MainActor in
+                    self?.updateState = .downloading(release: release, progress: progress)
+                }
+            }
+            updateState = .readyToInstall(downloaded: downloaded)
+        } catch {
+            updateState = .failed(message: error.localizedDescription)
+        }
+    }
+
+    /// Launches the detached updater helper script and terminates KobeanEngram so the new version replaces and relaunches cleanly.
+    public func installDownloadedUpdateAndQuit(_ downloaded: DownloadedUpdate) {
+        do {
+            let plan = UpdateInstaller.makeDefaultPlan(downloadedAssetURL: downloaded.localFileURL)
+            try UpdateInstaller.launchDetachedInstaller(plan: plan)
+            persistState()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+        } catch {
+            updateState = .failed(message: error.localizedDescription)
+        }
+    }
+
+    public func flashStatus(_ message: String) {
+        statusBannerMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if self.statusBannerMessage == message {
+                self.statusBannerMessage = nil
+            }
+        }
+    }
+}

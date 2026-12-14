@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  # Automatic release on every push/merge to main (doc-only & [skip release] commits are skipped automatically)
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+
+  # Manual release trigger with optional SemVer bump or explicit tag override
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Automatic SemVer bump strategy (ignored if explicit tag is set)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      tag:
+        description: "Optional explicit version tag override (e.g. v1.2.0 or v2.0.0-beta.1)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: false
+        type: boolean
+      universal:
+        description: "Build universal binary (Apple Silicon + Intel)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+# Never cancel an active release halfway through tagging/publishing; queue safely instead.
+concurrency:
+  group: kobeanengram-release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish KobeanEngram macOS Release
+    runs-on: macos-15
+    steps:
+      - name: Checkout Full History & Tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Release Version & Tag
+        id: meta
+        shell: bash
+        run: |
+          chmod +x scripts/next-version.sh
+          EVENT="${{ github.event_name }}"
+          IS_PRERELEASE="false"
+          ARCH_MODE="universal"
+          NEED_CREATE_TAG="false"
+
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            IS_PRERELEASE="${{ github.event.inputs.prerelease }}"
+            if [[ "${{ github.event.inputs.universal }}" == "false" ]]; then
+              ARCH_MODE="native"
+            fi
+            EXPLICIT_TAG="${{ github.event.inputs.tag }}"
+            if [[ -n "$EXPLICIT_TAG" ]]; then
+              TAG="${EXPLICIT_TAG#v}"
+              NEXT_TAG="v${TAG}"
+              NEXT_VERSION="${TAG}"
+              SHOULD_RELEASE="true"
+              REASON="Manual workflow_dispatch explicit tag"
+              BUILD_NUMBER="$(git rev-list --count HEAD)"
+              NEED_CREATE_TAG="true"
+            else
+              eval "$(./scripts/next-version.sh --bump "${{ github.event.inputs.bump }}")"
+              NEED_CREATE_TAG="true"
+            fi
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            NEXT_TAG="${{ github.ref_name }}"
+            NEXT_VERSION="${NEXT_TAG#v}"
+            SHOULD_RELEASE="true"
+            REASON="Tag push ${NEXT_TAG}"
+            BUILD_NUMBER="$(git rev-list --count HEAD)"
+            if [[ "$NEXT_TAG" == *-* ]]; then
+              IS_PRERELEASE="true"
+            fi
+          else
+            eval "$(./scripts/next-version.sh --bump auto)"
+            NEED_CREATE_TAG="true"
+          fi
+
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "reason=${REASON}" >> "$GITHUB_OUTPUT"
+          echo "tag=${NEXT_TAG:-}" >> "$GITHUB_OUTPUT"
+          echo "version=${NEXT_VERSION:-}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER:-1}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "arch_mode=${ARCH_MODE}" >> "$GITHUB_OUTPUT"
+          echo "need_create_tag=${NEED_CREATE_TAG}" >> "$GITHUB_OUTPUT"
+
+          echo "==> Decision: should_release=${SHOULD_RELEASE} (${REASON}) tag=${NEXT_TAG:-none} arch=${ARCH_MODE}"
+
+      - name: Run Unit Test Suite
+        if: steps.meta.outputs.should_release == 'true'
+        run: swift test --parallel
+
+      - name: Package KobeanEngram.app, DMG, ZIP & Checksums
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          chmod +x scripts/package-app.sh
+          ./scripts/package-app.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-number "${{ steps.meta.outputs.build_number }}" \
+            --github-repo "${{ github.repository }}" \
+            --arch "${{ steps.meta.outputs.arch_mode }}"
+
+      - name: Verify Release Artifacts
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          cd build
+          shasum -a 256 -c SHA256SUMS.txt
+          codesign --verify --deep --strict KobeanEngram.app
+          lipo -info KobeanEngram.app/Contents/MacOS/KobeanEngram
+
+      - name: Create & Push Release Tag (Automatic Release)
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.need_create_tag == 'true'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release ${TAG}"
+            git push origin "$TAG"
+          else
+            echo "Tag ${TAG} already exists; reusing."
+          fi
+
+      - name: Compose Release Notes & Changelog
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          {
+            echo "## KobeanEngram ${TAG}"
+            echo ""
+            echo "Persistent file-first AI Memory & Cognitive Logbook native macOS app."
+            echo ""
+            ./scripts/next-version.sh --notes || true
+            echo "### Installation (macOS 14+ · Apple Silicon & Intel)"
+            echo "- **DMG Installer:** Download \`KobeanEngram-${VERSION}-macOS-*.dmg\`, open it, and drag **KobeanEngram.app** into \`/Applications\`."
+            echo "- **Auto-Update ZIP:** Used automatically by **KobeanEngram → Check for Updates…** (verified against \`SHA256SUMS.txt\`, then closes the running app, replaces the bundle, and relaunches)."
+            echo "- **No Apple Developer Account Note:** Because community builds are ad-hoc signed, if macOS Gatekeeper warns on first manual download, run:"
+            echo "  \`\`\`bash"
+            echo "  xattr -cr /Applications/KobeanEngram.app"
+            echo "  \`\`\`"
+          } > build/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          ASSETS=(build/*.dmg build/*.zip build/SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --notes-file build/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "KobeanEngram ${TAG}" \
+              --notes-file build/RELEASE_NOTES.md \
+              $PRERELEASE_FLAG
+          fi

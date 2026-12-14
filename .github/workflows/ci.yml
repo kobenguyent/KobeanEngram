@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: kobeanengram-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Verify macOS Bundle
+    runs-on: macos-15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Print Toolchain Info
+        run: |
+          swift --version
+          sw_vers
+
+      - name: Run Unit Test Suite
+        run: swift test --parallel
+
+      - name: Build Release Binary
+        run: swift build -c release
+
+      - name: Verify Local App Packaging (.app, .zip, .dmg, SHA256SUMS)
+        run: |
+          chmod +x scripts/package-app.sh
+          ./scripts/package-app.sh \
+            --version "0.0.0-ci" \
+            --build-number "${{ github.run_number }}" \
+            --github-repo "${{ github.repository }}" \
+            --arch native
+          (cd build && shasum -a 256 -c SHA256SUMS.txt)

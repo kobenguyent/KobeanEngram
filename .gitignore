@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+.env
+*.p12
+*.pem

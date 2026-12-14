@@ -1,0 +1,341 @@
+import Foundation
+
+public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case openAI = "openai"
+    case anthropic = "anthropic"
+    case geminiAPI = "gemini_api"
+    case ollama = "ollama"
+    case openRouter = "openrouter"
+    case customOpenAI = "custom_openai"
+    case claudeCLI = "claude_cli"
+    case geminiCLI = "gemini_cli"
+    case codexCLI = "codex_cli"
+    case copilotCLI = "copilot_cli"
+    case openCodeCLI = "opencode_cli"
+    case customCLI = "custom_cli"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .openAI: return "OpenAI API"
+        case .anthropic: return "Anthropic Claude API"
+        case .geminiAPI: return "Google Gemini API"
+        case .ollama: return "Ollama (Local)"
+        case .openRouter: return "OpenRouter"
+        case .customOpenAI: return "Custom OpenAI-Compatible"
+        case .claudeCLI: return "Claude Code CLI"
+        case .geminiCLI: return "Gemini CLI"
+        case .codexCLI: return "Codex CLI"
+        case .copilotCLI: return "GitHub Copilot CLI"
+        case .openCodeCLI: return "OpenCode CLI"
+        case .customCLI: return "Custom Local CLI"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .anthropic: return "Claude"
+        case .geminiAPI: return "Gemini"
+        case .ollama: return "Ollama"
+        case .openRouter: return "OpenRouter"
+        case .customOpenAI: return "Custom API"
+        case .claudeCLI: return "Claude CLI"
+        case .geminiCLI: return "Gemini CLI"
+        case .codexCLI: return "Codex CLI"
+        case .copilotCLI: return "Copilot CLI"
+        case .openCodeCLI: return "OpenCode"
+        case .customCLI: return "CLI"
+        }
+    }
+
+    public var isCLI: Bool {
+        switch self {
+        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var requiresAPIKey: Bool {
+        switch self {
+        case .openAI, .anthropic, .geminiAPI, .openRouter:
+            return true
+        case .customOpenAI:
+            return false
+        case .ollama, .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+            return false
+        }
+    }
+
+    public var defaultBaseURL: String {
+        switch self {
+        case .openAI: return "https://api.openai.com/v1"
+        case .anthropic: return "https://api.anthropic.com/v1"
+        case .geminiAPI: return "https://generativelanguage.googleapis.com/v1beta"
+        case .ollama: return "http://127.0.0.1:11434"
+        case .openRouter: return "https://openrouter.ai/api/v1"
+        case .customOpenAI: return "http://127.0.0.1:1234/v1"
+        default: return ""
+        }
+    }
+
+    public var defaultModels: [String] {
+        switch self {
+        case .openAI:
+            return ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o3-mini"]
+        case .anthropic:
+            return ["claude-sonnet-4-5", "claude-opus-4-1", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"]
+        case .geminiAPI:
+            return ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"]
+        case .ollama:
+            return ["gemma4:latest", "qwen3-coder:latest", "llama3.2:latest"]
+        case .openRouter:
+            return ["anthropic/claude-sonnet-4", "openai/gpt-4.1", "google/gemini-2.5-pro"]
+        case .customOpenAI:
+            return ["default"]
+        case .claudeCLI:
+            return ["default", "sonnet", "opus"]
+        case .geminiCLI:
+            return ["default", "gemini-2.5-pro", "gemini-2.5-flash"]
+        case .codexCLI:
+            return ["default", "o4-mini", "gpt-4.1"]
+        case .copilotCLI:
+            return ["default"]
+        case .openCodeCLI:
+            return ["default"]
+        case .customCLI:
+            return ["default"]
+        }
+    }
+
+    public var defaultExecutableName: String? {
+        switch self {
+        case .claudeCLI: return "claude"
+        case .geminiCLI: return "gemini"
+        case .codexCLI: return "codex"
+        case .copilotCLI: return "copilot"
+        case .openCodeCLI: return "opencode"
+        case .customCLI: return ""
+        default: return nil
+        }
+    }
+
+    public var environmentVariableNames: [String] {
+        switch self {
+        case .openAI: return ["OPENAI_API_KEY"]
+        case .anthropic: return ["ANTHROPIC_API_KEY"]
+        case .geminiAPI: return ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        case .openRouter: return ["OPENROUTER_API_KEY"]
+        case .customOpenAI: return ["CUSTOM_OPENAI_API_KEY"]
+        default: return []
+        }
+    }
+
+    public var authTerminalCommand: String? {
+        switch self {
+        case .claudeCLI: return "claude"
+        case .geminiCLI: return "gemini"
+        case .codexCLI: return "codex login"
+        case .copilotCLI: return "copilot"
+        case .openCodeCLI: return "opencode auth"
+        default: return nil
+        }
+    }
+
+    public var iconSystemName: String {
+        switch self {
+        case .openAI: return "sparkles"
+        case .anthropic: return "brain.head.profile"
+        case .geminiAPI: return "wand.and.stars"
+        case .ollama: return "desktopcomputer"
+        case .openRouter: return "point.3.connected.trianglepath.dotted"
+        case .customOpenAI: return "server.rack"
+        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+            return "terminal"
+        }
+    }
+}
+
+public enum ProviderAuthState: String, Codable, Sendable, Equatable {
+    case ready
+    case needsAuth
+    case unavailable
+    case checking
+
+    public var label: String {
+        switch self {
+        case .ready: return "Ready"
+        case .needsAuth: return "Needs Auth"
+        case .unavailable: return "Not Installed"
+        case .checking: return "Checking…"
+        }
+    }
+}
+
+public struct AIProviderConfig: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var kind: ProviderKind
+    public var baseURL: String
+    public var model: String
+    public var availableModels: [String]
+    public var executablePath: String
+    /// Used by `.customCLI`; supports `{prompt}` placeholder, or pipes prompt via stdin if omitted.
+    public var customCLIArguments: String
+    public var isEnabled: Bool
+    public var systemPromptOverride: String
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        kind: ProviderKind,
+        baseURL: String? = nil,
+        model: String? = nil,
+        availableModels: [String]? = nil,
+        executablePath: String = "",
+        customCLIArguments: String = "",
+        isEnabled: Bool = true,
+        systemPromptOverride: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.baseURL = baseURL ?? kind.defaultBaseURL
+        let models = availableModels ?? kind.defaultModels
+        self.availableModels = models
+        self.model = model ?? models.first ?? "default"
+        self.executablePath = executablePath
+        self.customCLIArguments = customCLIArguments
+        self.isEnabled = isEnabled
+        self.systemPromptOverride = systemPromptOverride
+    }
+
+    public static func defaultProviders() -> [AIProviderConfig] {
+        [
+            AIProviderConfig(id: "provider-ollama", name: "Ollama Local", kind: .ollama),
+            AIProviderConfig(id: "provider-openai", name: "OpenAI", kind: .openAI),
+            AIProviderConfig(id: "provider-anthropic", name: "Anthropic Claude", kind: .anthropic),
+            AIProviderConfig(id: "provider-gemini-api", name: "Google Gemini API", kind: .geminiAPI),
+            AIProviderConfig(id: "provider-openrouter", name: "OpenRouter", kind: .openRouter),
+            AIProviderConfig(id: "provider-gemini-cli", name: "Gemini CLI", kind: .geminiCLI),
+            AIProviderConfig(id: "provider-claude-cli", name: "Claude Code CLI", kind: .claudeCLI),
+            AIProviderConfig(id: "provider-codex-cli", name: "Codex CLI", kind: .codexCLI),
+            AIProviderConfig(id: "provider-copilot-cli", name: "GitHub Copilot CLI", kind: .copilotCLI),
+            AIProviderConfig(id: "provider-opencode-cli", name: "OpenCode CLI", kind: .openCodeCLI)
+        ]
+    }
+}
+
+public enum ChatRole: String, Codable, Sendable {
+    case system
+    case user
+    case assistant
+}
+
+public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var role: ChatRole
+    public var content: String
+    public var timestamp: Date
+    public var providerID: String?
+    public var providerName: String?
+    public var modelName: String?
+    public var recalledMemoryPaths: [String]
+    public var recalledSummary: [RecallHitSnapshot]
+    public var loggedToPath: String?
+
+    public init(
+        id: UUID = UUID(),
+        role: ChatRole,
+        content: String,
+        timestamp: Date = Date(),
+        providerID: String? = nil,
+        providerName: String? = nil,
+        modelName: String? = nil,
+        recalledMemoryPaths: [String] = [],
+        recalledSummary: [RecallHitSnapshot] = [],
+        loggedToPath: String? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.timestamp = timestamp
+        self.providerID = providerID
+        self.providerName = providerName
+        self.modelName = modelName
+        self.recalledMemoryPaths = recalledMemoryPaths
+        self.recalledSummary = recalledSummary
+        self.loggedToPath = loggedToPath
+    }
+}
+
+public struct RecallHitSnapshot: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var relativePath: String
+    public var tier: MemoryTier
+    public var combinedScore: Double
+    public var bm25Score: Double
+    public var recencyScore: Double
+    public var viaAssociation: Bool
+    public var excerpt: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        relativePath: String,
+        tier: MemoryTier,
+        combinedScore: Double,
+        bm25Score: Double,
+        recencyScore: Double,
+        viaAssociation: Bool = false,
+        excerpt: String
+    ) {
+        self.id = id
+        self.title = title
+        self.relativePath = relativePath
+        self.tier = tier
+        self.combinedScore = combinedScore
+        self.bm25Score = bm25Score
+        self.recencyScore = recencyScore
+        self.viaAssociation = viaAssociation
+        self.excerpt = excerpt
+    }
+}
+
+public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var workingDirectory: String
+    public var projectTag: String
+    public var activeProviderID: String
+    public var messages: [ChatMessage]
+    public var transcriptRelativePath: String?
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "New Session",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        workingDirectory: String = "",
+        projectTag: String = "",
+        activeProviderID: String = "provider-ollama",
+        messages: [ChatMessage] = [],
+        transcriptRelativePath: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.workingDirectory = workingDirectory
+        self.projectTag = projectTag
+        self.activeProviderID = activeProviderID
+        self.messages = messages
+        self.transcriptRelativePath = transcriptRelativePath
+    }
+}
