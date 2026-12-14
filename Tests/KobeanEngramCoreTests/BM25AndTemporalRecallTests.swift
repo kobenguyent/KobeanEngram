@@ -120,4 +120,27 @@ struct BM25AndTemporalRecallTests {
         #expect(bundle.hits.contains(where: { $0.chunk.relativePath == "topics/release-pipeline.md" && $0.viaAssociation }))
         #expect(bundle.formattedPromptBlock.contains("SHA256SUMS.txt"))
     }
+
+    @Test("Recent continuity falls back to latest logbook when today and yesterday have no entries")
+    func recentContinuityFallsBackToLatestLogbook() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fiveDaysAgo = now.addingTimeInterval(-5 * 86_400)
+        let olderLog = EngramDocument(
+            relativePath: "logbook/2026-12-09.md",
+            title: "Logbook Older",
+            tier: .episodic,
+            content: "- Decision: Switched audio renderer to Metal pipeline.",
+            updatedAt: fiveDaysAgo
+        )
+        let engine = TemporalRecallEngine()
+        _ = engine.rebuild(documents: [olderLog])
+
+        let bundle = engine.recall(
+            query: "continue where we left off",
+            config: RecallConfiguration(includeRecentContinuity: true),
+            now: now
+        )
+        #expect(bundle.recentLogbookText.contains("Metal pipeline"))
+        #expect(bundle.formattedPromptBlock.contains("logbook/2026-12-09.md"))
+    }
 }

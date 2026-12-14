@@ -9,9 +9,22 @@ public struct LocalCLIProviderClient: Sendable {
         public let executablePath: String
         public let arguments: [String]
         public let stdinPayload: String?
+        public let extraEnvironment: [String: String]
+
+        public init(
+            executablePath: String,
+            arguments: [String],
+            stdinPayload: String?,
+            extraEnvironment: [String: String] = [:]
+        ) {
+            self.executablePath = executablePath
+            self.arguments = arguments
+            self.stdinPayload = stdinPayload
+            self.extraEnvironment = extraEnvironment
+        }
     }
 
-    /// Composes the exact CLI arguments and optional stdin payload for each local CLI tool.
+    /// Composes the exact CLI arguments, optional stdin payload, and environment variables for each local CLI tool.
     public static func buildInvocation(
         provider: AIProviderConfig,
         executablePath: String,
@@ -23,14 +36,33 @@ public struct LocalCLIProviderClient: Sendable {
 
         switch provider.kind {
         case .geminiCLI:
-            // `gemini -p "<prompt>"` appends to stdin if provided; piping memory+history via stdin avoids argv limits
-            var args: [String] = []
+            // Pass `--skip-trust` + `GEMINI_CLI_TRUST_WORKSPACE=true` so headless GUI launches never fail with exit code 55.
+            // `gemini -p "<prompt>"` appends to stdin if provided; piping memory+history via stdin avoids argv limits.
+            var args: [String] = ["--skip-trust", "-o", "text"]
             if hasExplicitModel {
                 args.append(contentsOf: ["-m", model])
             }
             args.append(contentsOf: ["-p", userPrompt])
             let stdinContext = combinedPrompt == userPrompt ? nil : combinedPrompt
-            return CLIInvocation(executablePath: executablePath, arguments: args, stdinPayload: stdinContext)
+            return CLIInvocation(
+                executablePath: executablePath,
+                arguments: args,
+                stdinPayload: stdinContext,
+                extraEnvironment: ["GEMINI_CLI_TRUST_WORKSPACE": "true"]
+            )
+
+        case .antigravityCLI:
+            // `agy --output-format text --disable-slash-commands [--model <id>] -p <prompt>`
+            var args: [String] = ["--output-format", "text", "--disable-slash-commands"]
+            if hasExplicitModel {
+                args.append(contentsOf: ["--model", model])
+            }
+            args.append(contentsOf: ["-p", combinedPrompt])
+            return CLIInvocation(
+                executablePath: executablePath,
+                arguments: args,
+                stdinPayload: nil
+            )
 
         case .claudeCLI:
             var args: [String] = ["-p"]
@@ -143,13 +175,19 @@ public struct LocalCLIProviderClient: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: invocation.executablePath)
         process.arguments = invocation.arguments
-        process.environment = LocalProviderDetector.enhancedEnvironment()
+        var env = LocalProviderDetector.enhancedEnvironment()
+        env["NO_COLOR"] = "1"
+        for (k, v) in invocation.extraEnvironment {
+            env[k] = v
+        }
+        process.environment = env
 
-        if !workingDirectory.isEmpty {
-            let dirURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
-            if FileManager.default.fileExists(atPath: dirURL.path) {
-                process.currentDirectoryURL = dirURL
-            }
+        // Avoid macOS .app default cwd `/` (which CLIs like Gemini CLI treat as untrusted!)
+        if !workingDirectory.isEmpty,
+           FileManager.default.fileExists(atPath: workingDirectory) {
+            process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+        } else {
+            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         }
 
         let stdoutPipe = Pipe()
@@ -193,7 +231,10 @@ public struct LocalCLIProviderClient: Sendable {
             guard !chunk.isEmpty else { return }
             accumulator.appendStdout(chunk)
             if let text = String(data: chunk, encoding: .utf8), !text.isEmpty {
-                onDelta(text)
+                let cleaned = Self.stripANSIEscapes(text)
+                if !cleaned.isEmpty {
+                    onDelta(cleaned)
+                }
             }
         }
 
@@ -216,18 +257,23 @@ public struct LocalCLIProviderClient: Sendable {
                     if !tailOut.isEmpty {
                         accumulator.appendStdout(tailOut)
                         if let text = String(data: tailOut, encoding: .utf8), !text.isEmpty {
-                            onDelta(text)
+                            let cleaned = Self.stripANSIEscapes(text)
+                            if !cleaned.isEmpty {
+                                onDelta(cleaned)
+                            }
                         }
                     }
                     if !tailErr.isEmpty {
                         accumulator.appendStderr(tailErr)
                     }
-                    let (finalOut, finalErr) = accumulator.snapshot()
+                    let (rawOut, rawErr) = accumulator.snapshot()
+                    let finalOut = Self.stripANSIEscapes(rawOut).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalErr = Self.stripANSIEscapes(rawErr).trimmingCharacters(in: .whitespacesAndNewlines)
 
                     if Task.isCancelled {
                         continuation.resume(throwing: ProviderClientError.cancelled)
-                    } else if proc.terminationStatus == 0 || !finalOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        continuation.resume(returning: finalOut.trimmingCharacters(in: .whitespacesAndNewlines))
+                    } else if proc.terminationStatus == 0 || !finalOut.isEmpty {
+                        continuation.resume(returning: finalOut)
                     } else {
                         continuation.resume(throwing: ProviderClientError.processError(
                             proc.terminationStatus,
@@ -253,6 +299,15 @@ public struct LocalCLIProviderClient: Sendable {
                 process.terminate()
             }
         }
+    }
+
+    public static func stripANSIEscapes(_ text: String) -> String {
+        guard text.contains("\u{001B}") else { return text }
+        return text.replacingOccurrences(
+            of: #"\x1B\[[0-9;?]*[ -/]*[@-~]"#,
+            with: "",
+            options: .regularExpression
+        )
     }
 
     public static func splitShellArgs(_ input: String) -> [String] {

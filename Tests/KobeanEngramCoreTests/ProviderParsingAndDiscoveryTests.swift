@@ -21,7 +21,7 @@ struct ProviderParsingAndDiscoveryTests {
         #expect(OllamaClient.extractNDJSONDelta(from: ollamaLine) == "Local!")
     }
 
-    @Test("Local CLI invocation builders format flags and stdin cleanly")
+    @Test("Local CLI invocation builders format flags, trust env, and ANSI stripping cleanly")
     func localCLIInvocationBuilders() {
         let geminiProvider = AIProviderConfig(name: "Gemini CLI", kind: .geminiCLI, model: "gemini-2.5-pro")
         let geminiInv = LocalCLIProviderClient.buildInvocation(
@@ -30,8 +30,19 @@ struct ProviderParsingAndDiscoveryTests {
             combinedPrompt: "MEMORY BLOCK",
             userPrompt: "Summarize logbook"
         )
-        #expect(geminiInv.arguments == ["-m", "gemini-2.5-pro", "-p", "Summarize logbook"])
+        #expect(geminiInv.arguments == ["--skip-trust", "-o", "text", "-m", "gemini-2.5-pro", "-p", "Summarize logbook"])
         #expect(geminiInv.stdinPayload == "MEMORY BLOCK")
+        #expect(geminiInv.extraEnvironment["GEMINI_CLI_TRUST_WORKSPACE"] == "true")
+
+        let agyProvider = AIProviderConfig(name: "Antigravity CLI", kind: .antigravityCLI, model: "gemini-4-neon-high")
+        let agyInv = LocalCLIProviderClient.buildInvocation(
+            provider: agyProvider,
+            executablePath: "/Users/dev/.local/bin/agy",
+            combinedPrompt: "MEMORY + PROMPT",
+            userPrompt: "Hi"
+        )
+        #expect(agyInv.arguments == ["--output-format", "text", "--disable-slash-commands", "--model", "gemini-4-neon-high", "-p", "MEMORY + PROMPT"])
+        #expect(agyInv.stdinPayload == nil)
 
         let claudeProvider = AIProviderConfig(name: "Claude CLI", kind: .claudeCLI, model: "sonnet")
         let claudeInv = LocalCLIProviderClient.buildInvocation(
@@ -57,6 +68,9 @@ struct ProviderParsingAndDiscoveryTests {
         )
         #expect(customInv.arguments == ["--quiet", "--prompt", "Hello AI"])
         #expect(customInv.stdinPayload == nil)
+
+        let cleaned = LocalCLIProviderClient.stripANSIEscapes("\u{001B}[31mError:\u{001B}[0m untrusted dir")
+        #expect(cleaned == "Error: untrusted dir")
     }
 
     @Test("Keychain secret store falls back to provider environment variables")

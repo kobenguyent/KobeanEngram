@@ -171,7 +171,7 @@ public enum LocalProviderDetector {
                     : "Configure OpenAI-compatible base URL"
             )
 
-        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+        case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             let exeName = provider.kind.defaultExecutableName ?? ""
             guard let found = findExecutable(named: exeName, explicitPath: provider.executablePath) else {
                 return LocalProviderProbeResult(
@@ -183,13 +183,54 @@ public enum LocalProviderDetector {
                 )
             }
             let authHint = detectLocalCLIAuthHint(kind: provider.kind)
+            var discoveredModels: [String] = []
+            if provider.kind == .antigravityCLI {
+                discoveredModels = await discoverAntigravityModels(executablePath: found)
+            }
             return LocalProviderProbeResult(
                 providerID: provider.id,
                 authState: .ready,
                 resolvedExecutablePath: found,
+                discoveredModels: discoveredModels,
                 detail: "Detected at \(found)\(authHint)"
             )
         }
+    }
+
+    private static func discoverAntigravityModels(executablePath: String) async -> [String] {
+        await Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: executablePath)
+            proc.arguments = ["models"]
+            proc.environment = enhancedEnvironment()
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            proc.standardInput = FileHandle.nullDevice
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0,
+                      let text = String(data: data, encoding: .utf8) else {
+                    return []
+                }
+                var models = ["default"]
+                for line in text.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty,
+                          !trimmed.lowercased().hasPrefix("fetching"),
+                          let firstCol = trimmed.split(separator: "\t").first else { continue }
+                    let id = String(firstCol).trimmingCharacters(in: .whitespaces)
+                    if !id.isEmpty && !models.contains(id) {
+                        models.append(id)
+                    }
+                }
+                return models.count > 1 ? models : []
+            } catch {
+                return []
+            }
+        }.value
     }
 
     private static func detectLocalCLIAuthHint(kind: ProviderKind) -> String {
@@ -198,6 +239,8 @@ public enum LocalProviderDetector {
         switch kind {
         case .geminiCLI:
             return fm.fileExists(atPath: "\(home)/.gemini") ? " (profile found)" : ""
+        case .antigravityCLI:
+            return fm.fileExists(atPath: "\(home)/.gemini/antigravity-cli") ? " (profile found)" : ""
         case .claudeCLI:
             return fm.fileExists(atPath: "\(home)/.claude") ? " (profile found)" : ""
         case .codexCLI:

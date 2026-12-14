@@ -79,7 +79,7 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
             return try await geminiClient.stream(request: request, onDelta: onDelta)
         case .ollama:
             return try await ollamaClient.stream(request: request, onDelta: onDelta)
-        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+        case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             return try await cliClient.stream(request: request, onDelta: onDelta)
         }
     }
@@ -92,7 +92,7 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
         case .ollama:
             let models = try await OllamaClient.fetchInstalledModels(baseURL: provider.baseURL)
             return "Connected to Ollama (\(models.count) local model\(models.count == 1 ? "" : "s"))."
-        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+        case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             let exe = LocalProviderDetector.findExecutable(
                 named: provider.kind.defaultExecutableName ?? "",
                 explicitPath: provider.executablePath

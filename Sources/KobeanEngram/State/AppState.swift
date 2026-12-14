@@ -106,8 +106,14 @@ public final class AppState: ObservableObject {
 
         let loadedSettings = Self.loadJSON(AppSettings.self, from: dir.appendingPathComponent("settings.json"))
             ?? AppSettings()
-        let loadedProviders = Self.loadJSON([AIProviderConfig].self, from: dir.appendingPathComponent("providers.json"))
+        var loadedProviders = Self.loadJSON([AIProviderConfig].self, from: dir.appendingPathComponent("providers.json"))
             ?? AIProviderConfig.defaultProviders()
+        // Auto-migrate any newly added built-in providers (e.g. Antigravity CLI) into existing saved configs
+        for builtIn in AIProviderConfig.defaultProviders() {
+            if !loadedProviders.contains(where: { $0.id == builtIn.id || $0.kind == builtIn.kind }) {
+                loadedProviders.append(builtIn)
+            }
+        }
         let loadedSessions = Self.loadJSON([ChatSession].self, from: dir.appendingPathComponent("sessions.json"))
             ?? []
         let loadedReceipts = Self.loadJSON([String: ImportedArtifactReceipt].self, from: dir.appendingPathComponent("imported-manifest.json"))
@@ -592,6 +598,8 @@ public final class AppState: ObservableObject {
     // MARK: - Sessions
 
     public func createNewSession(workingDirectory: String? = nil) {
+        // Reload vault so any external edits (Obsidian/VS Code) are immediately ready for recall in this new chat
+        reloadVault()
         let preferredProvider = providers.first(where: { probeResults[$0.id]?.authState == .ready })?.id
             ?? activeProvider?.id
             ?? providers.first?.id

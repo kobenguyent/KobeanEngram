@@ -9,6 +9,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
     case customOpenAI = "custom_openai"
     case claudeCLI = "claude_cli"
     case geminiCLI = "gemini_cli"
+    case antigravityCLI = "antigravity_cli"
     case codexCLI = "codex_cli"
     case copilotCLI = "copilot_cli"
     case openCodeCLI = "opencode_cli"
@@ -26,6 +27,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         case .customOpenAI: return "Custom OpenAI-Compatible"
         case .claudeCLI: return "Claude Code CLI"
         case .geminiCLI: return "Gemini CLI"
+        case .antigravityCLI: return "Antigravity CLI"
         case .codexCLI: return "Codex CLI"
         case .copilotCLI: return "GitHub Copilot CLI"
         case .openCodeCLI: return "OpenCode CLI"
@@ -43,6 +45,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         case .customOpenAI: return "Custom API"
         case .claudeCLI: return "Claude CLI"
         case .geminiCLI: return "Gemini CLI"
+        case .antigravityCLI: return "Antigravity"
         case .codexCLI: return "Codex CLI"
         case .copilotCLI: return "Copilot CLI"
         case .openCodeCLI: return "OpenCode"
@@ -52,7 +55,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var isCLI: Bool {
         switch self {
-        case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+        case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             return true
         default:
             return false
@@ -65,7 +68,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
             return true
         case .customOpenAI:
             return false
-        case .ollama, .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
+        case .ollama, .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             return false
         }
     }
@@ -100,6 +103,8 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
             return ["default", "sonnet", "opus"]
         case .geminiCLI:
             return ["default", "gemini-2.5-pro", "gemini-2.5-flash"]
+        case .antigravityCLI:
+            return ["default", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-medium", "claude-opus-5-5-high", "claude-sonnet-5-5-medium"]
         case .codexCLI:
             return ["default", "o4-mini", "gpt-4.1"]
         case .copilotCLI:
@@ -115,6 +120,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         switch self {
         case .claudeCLI: return "claude"
         case .geminiCLI: return "gemini"
+        case .antigravityCLI: return "agy"
         case .codexCLI: return "codex"
         case .copilotCLI: return "copilot"
         case .openCodeCLI: return "opencode"
@@ -138,6 +144,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         switch self {
         case .claudeCLI: return "claude"
         case .geminiCLI: return "gemini"
+        case .antigravityCLI: return "agy login"
         case .codexCLI: return "codex login"
         case .copilotCLI: return "copilot"
         case .openCodeCLI: return "opencode auth"
@@ -153,6 +160,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         case .ollama: return "desktopcomputer"
         case .openRouter: return "point.3.connected.trianglepath.dotted"
         case .customOpenAI: return "server.rack"
+        case .antigravityCLI: return "sparkles"
         case .claudeCLI, .geminiCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
             return "terminal"
         }
@@ -220,6 +228,7 @@ public struct AIProviderConfig: Identifiable, Codable, Equatable, Sendable {
             AIProviderConfig(id: "provider-anthropic", name: "Anthropic Claude", kind: .anthropic),
             AIProviderConfig(id: "provider-gemini-api", name: "Google Gemini API", kind: .geminiAPI),
             AIProviderConfig(id: "provider-openrouter", name: "OpenRouter", kind: .openRouter),
+            AIProviderConfig(id: "provider-antigravity-cli", name: "Antigravity CLI", kind: .antigravityCLI),
             AIProviderConfig(id: "provider-gemini-cli", name: "Gemini CLI", kind: .geminiCLI),
             AIProviderConfig(id: "provider-claude-cli", name: "Claude Code CLI", kind: .claudeCLI),
             AIProviderConfig(id: "provider-codex-cli", name: "Codex CLI", kind: .codexCLI),

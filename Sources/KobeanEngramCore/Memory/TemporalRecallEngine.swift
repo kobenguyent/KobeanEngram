@@ -276,16 +276,31 @@ public final class TemporalRecallEngine: @unchecked Sendable {
         let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
         let yesterday = MarkdownVaultStore.dayFormatter.string(from: yesterdayDate)
 
-        let targets = ["logbook/\(today).md", "logbook/\(yesterday).md"]
+        var selectedDocs: [EngramDocument] = []
+        for path in ["logbook/\(today).md", "logbook/\(yesterday).md"] {
+            if let doc = docs.first(where: { $0.relativePath == path }) {
+                selectedDocs.append(doc)
+            }
+        }
+
+        // Fallback: if neither today nor yesterday has entries, pull the 2 most recent logbook files
+        // so starting a brand-new chat after a break still carries continuity with recent work!
+        if selectedDocs.isEmpty {
+            let latestEpisodic = docs
+                .filter { $0.tier == .episodic }
+                .sorted { $0.updatedAt > $1.updatedAt }
+                .prefix(2)
+            selectedDocs.append(contentsOf: latestEpisodic)
+        }
+
         var sections: [String] = []
         var used = 0
 
-        for path in targets {
-            guard let doc = docs.first(where: { $0.relativePath == path }) else { continue }
+        for doc in selectedDocs {
             let body = MarkdownVaultStore.stripFrontmatter(doc.content)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { continue }
-            // Keep the tail (most recent entries) of today's/yesterday's logbook
+            // Keep the tail (most recent entries) of each recent logbook
             let allowed = max(80, maxTokens - used)
             let tail = tailToTokens(body, maxTokens: allowed)
             sections.append("### [\(doc.relativePath)]\n\(tail)")
