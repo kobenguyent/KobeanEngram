@@ -7,6 +7,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var githubRepository: String
     public var checkUpdatesOnLaunch: Bool
     public var includePrereleases: Bool
+    public var autoImportNewHistoryOnLaunch: Bool
+    public var autoImportLinkContextsInCoreMemory: Bool
     public var defaultWorkingDirectory: String
 
     public init(
@@ -16,6 +18,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         githubRepository: String = AppSettings.defaultGitHubRepository(),
         checkUpdatesOnLaunch: Bool = true,
         includePrereleases: Bool = false,
+        autoImportNewHistoryOnLaunch: Bool = true,
+        autoImportLinkContextsInCoreMemory: Bool = false,
         defaultWorkingDirectory: String = ""
     ) {
         self.vaultPath = vaultPath
@@ -24,6 +28,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.githubRepository = githubRepository
         self.checkUpdatesOnLaunch = checkUpdatesOnLaunch
         self.includePrereleases = includePrereleases
+        self.autoImportNewHistoryOnLaunch = autoImportNewHistoryOnLaunch
+        self.autoImportLinkContextsInCoreMemory = autoImportLinkContextsInCoreMemory
         self.defaultWorkingDirectory = defaultWorkingDirectory
     }
 
@@ -34,6 +40,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case githubRepository
         case checkUpdatesOnLaunch
         case includePrereleases
+        case autoImportNewHistoryOnLaunch
+        case autoImportLinkContextsInCoreMemory
         case defaultWorkingDirectory
     }
 
@@ -45,6 +53,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.githubRepository = try container.decodeIfPresent(String.self, forKey: .githubRepository) ?? Self.defaultGitHubRepository()
         self.checkUpdatesOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .checkUpdatesOnLaunch) ?? true
         self.includePrereleases = try container.decodeIfPresent(Bool.self, forKey: .includePrereleases) ?? false
+        self.autoImportNewHistoryOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .autoImportNewHistoryOnLaunch) ?? true
+        self.autoImportLinkContextsInCoreMemory = try container.decodeIfPresent(Bool.self, forKey: .autoImportLinkContextsInCoreMemory) ?? false
         self.defaultWorkingDirectory = try container.decodeIfPresent(String.self, forKey: .defaultWorkingDirectory) ?? ""
     }
 

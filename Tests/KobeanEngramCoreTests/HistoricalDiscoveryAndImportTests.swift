@@ -227,4 +227,90 @@ struct HistoricalDiscoveryAndImportTests {
         #expect(claudeRecord.turns.count == 2)
         #expect(claudeRecord.turns[1].content.contains("SecItemAdd"))
     }
+
+    @Test("Incremental syncNewItemsOnLaunch imports Ollama Desktop DB & only new unseen items on subsequent launches")
+    func incrementalLaunchAutoImportAndOllamaDesktop() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KobeanEngramLaunchSyncHome-\(UUID().uuidString)", isDirectory: true)
+        let vaultDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KobeanEngramLaunchSyncVault-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: fakeHome)
+            try? FileManager.default.removeItem(at: vaultDir)
+        }
+
+        // Create fake Ollama Desktop db.sqlite
+        let ollamaDB = fakeHome.appendingPathComponent("Library/Application Support/Ollama/db.sqlite")
+        try FileManager.default.createDirectory(at: ollamaDB.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var db: OpaquePointer?
+        #expect(sqlite3_open(ollamaDB.path, &db) == SQLITE_OK)
+        let fakeSecret = "sk-" + "proj-" + "OllamaDesktopSecretTest9876543210"
+        let sql = """
+        CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT, created_at TEXT);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, chat_id TEXT, role TEXT, content TEXT, model_name TEXT, created_at TEXT);
+        INSERT INTO chats VALUES ('ol-chat-1', 'Offline Swift Refactor', '2026-12-10T09:00:00Z');
+        INSERT INTO messages VALUES ('om1', 'ol-chat-1', 'user', 'Always use async/await in SwiftUI views. Token: \(fakeSecret)', 'gemma4', '2026-12-10T09:00:01Z');
+        INSERT INTO messages VALUES ('om2', 'ol-chat-1', 'assistant', 'Decision: Replaced completion callbacks with async/await.', 'gemma4', '2026-12-10T09:00:05Z');
+        """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        // Add initial Gemini global file
+        try write("# Initial Gemini Rule\n- Prefer pure SwiftPM.", to: fakeHome.appendingPathComponent(".gemini/GEMINI.md"))
+
+        let store = MarkdownVaultStore(rootURL: vaultDir)
+        let importer = HistoricalMemoryImporter()
+        var receipts: [String: ImportedArtifactReceipt] = [:]
+
+        // Launch #1: imports both Ollama Desktop chat + Gemini file
+        let launch1 = importer.syncNewItemsOnLaunch(
+            homeURL: fakeHome,
+            into: store,
+            existingReceipts: &receipts,
+            redactionPolicy: RedactionPolicy()
+        )
+        #expect(launch1.discovered.contains(where: { $0.source == .ollamaDesktop }))
+        #expect(launch1.summary.importedCount == 2)
+        #expect(launch1.summary.totalSensitiveItemsRedacted >= 1)
+        #expect(receipts.count == 2)
+
+        // Launch #2 (no new items): skips both, imports 0
+        let launch2 = importer.syncNewItemsOnLaunch(
+            homeURL: fakeHome,
+            into: store,
+            existingReceipts: &receipts,
+            redactionPolicy: RedactionPolicy()
+        )
+        #expect(launch2.summary.importedCount == 0)
+        #expect(launch2.summary.skippedAlreadyImportedCount == 2)
+
+        // Launch #3: a brand-new Copilot CLI session appears on disk -> imports ONLY that 1 new item
+        let copilotEvents = """
+        {"type":"session.start","timestamp":"2026-12-14T11:00:00Z","data":{"sessionId":"new-cop","context":{"cwd":"/Users/dev/NewApp"}}}
+        {"type":"user.message","timestamp":"2026-12-14T11:01:00Z","data":{"content":"Add Metal shader caching for waveform rendering"}}
+        {"type":"assistant.message","timestamp":"2026-12-14T11:02:00Z","data":{"content":"Decision: Enabled Metal binary archive caching for waveform shaders."}}
+        """
+        try write(copilotEvents, to: fakeHome.appendingPathComponent(".copilot/session-state/new-cop-1234/events.jsonl"))
+
+        let launch3 = importer.syncNewItemsOnLaunch(
+            homeURL: fakeHome,
+            into: store,
+            existingReceipts: &receipts,
+            redactionPolicy: RedactionPolicy()
+        )
+        #expect(launch3.summary.importedCount == 1)
+        #expect(receipts.count == 3)
+
+        // Ensure secret from Ollama DB never leaked on disk AND new Copilot session is immediately recallable
+        let engine = TemporalRecallEngine()
+        _ = try engine.rebuild(from: store)
+        let recall = engine.recall(query: "Metal binary archive waveform shaders")
+        #expect(recall.formattedPromptBlock.contains("waveform shaders"))
+
+        let enumerator = FileManager.default.enumerator(at: vaultDir, includingPropertiesForKeys: [.isRegularFileKey])!
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "md" {
+            let text = try String(contentsOf: fileURL, encoding: .utf8)
+            #expect(!text.contains(fakeSecret))
+        }
+    }
 }

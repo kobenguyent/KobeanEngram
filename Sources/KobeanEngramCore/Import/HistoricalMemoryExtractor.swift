@@ -43,6 +43,8 @@ public struct HistoricalMemoryExtractor: Sendable {
                 return try extractCodexSession(artifact: artifact, redactionPolicy: redactionPolicy)
             case .lmStudio:
                 return try extractLMStudioSession(artifact: artifact, redactionPolicy: redactionPolicy)
+            case .ollamaDesktop:
+                return try extractOllamaDesktopSession(artifact: artifact, redactionPolicy: redactionPolicy)
             case .aider:
                 return try extractAiderHistory(artifact: artifact, redactionPolicy: redactionPolicy)
             case .chatGPTExport:
@@ -540,6 +542,61 @@ public struct HistoricalMemoryExtractor: Sendable {
             rawTurns: rawTurns,
             createdAt: createdAt,
             updatedAt: artifact.modifiedAt,
+            workingDirectory: "",
+            redactionPolicy: redactionPolicy
+        )
+    }
+
+    // MARK: - Ollama Desktop SQLite DB (read-only)
+
+    private func extractOllamaDesktopSession(
+        artifact: DiscoveredMemoryArtifact,
+        redactionPolicy: RedactionPolicy
+    ) throws -> ExtractedHistoricalRecord {
+        guard let chatID = artifact.recordIdentifier, !chatID.isEmpty else {
+            throw HistoricalExtractionError.unsupportedOrEmpty(artifact.title)
+        }
+
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(artifact.sourcePath, &db, flags, nil) == SQLITE_OK, let db else {
+            throw HistoricalExtractionError.unreadableFile(artifact.sourcePath)
+        }
+        defer { sqlite3_close(db) }
+
+        var rawTurns: [HistoricalTurn] = []
+        let sql = """
+        SELECT COALESCE(role, ''), COALESCE(content, ''), COALESCE(model_name, ''), COALESCE(created_at, '')
+        FROM messages
+        WHERE chat_id = ?
+        ORDER BY created_at ASC, rowid ASC;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, (chatID as NSString).utf8String, -1, nil)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let roleStr = sqlite3_column_text(stmt, 0).map { String(cString: $0) }?.lowercased() ?? ""
+                let content = sqlite3_column_text(stmt, 1).map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let model = sqlite3_column_text(stmt, 2).map { String(cString: $0) }
+                let createdStr = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
+                guard !content.isEmpty, roleStr == "user" || roleStr == "assistant" else { continue }
+                let ts = HistoricalMemoryDiscoveryService.parseFlexibleDate(createdStr) ?? artifact.modifiedAt
+                rawTurns.append(HistoricalTurn(
+                    role: roleStr == "user" ? .user : .assistant,
+                    content: content,
+                    timestamp: ts,
+                    modelName: (model?.isEmpty == false ? model : "ollama")
+                ))
+            }
+        }
+
+        return try finalizeConversationalRecord(
+            artifact: artifact,
+            title: artifact.title,
+            rawTurns: rawTurns,
+            createdAt: rawTurns.first?.timestamp ?? artifact.modifiedAt,
+            updatedAt: rawTurns.last?.timestamp ?? artifact.modifiedAt,
             workingDirectory: "",
             redactionPolicy: redactionPolicy
         )

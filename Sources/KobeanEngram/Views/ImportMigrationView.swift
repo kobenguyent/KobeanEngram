@@ -77,6 +77,22 @@ public struct ImportMigrationView: View {
 
             Button {
                 Task {
+                    await appState.syncNewHistoricalItems(isLaunchSync: false)
+                    selectAllNewVisible()
+                }
+            } label: {
+                if appState.isDiscoveringHistory || appState.isImportingHistory {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Sync New Now", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(appState.isDiscoveringHistory || appState.isImportingHistory)
+            .help("Auto-discover and immediately import only new unseen items (redacted)")
+
+            Button {
+                Task {
                     await appState.runHistoricalAutoDiscovery()
                     selectAllNewVisible()
                 }
@@ -477,6 +493,11 @@ public struct ImportMigrationView: View {
             }
 
             HStack(spacing: 14) {
+                Toggle("Auto-import new on launch", isOn: Binding(
+                    get: { appState.settings.autoImportNewHistoryOnLaunch },
+                    set: { appState.settings.autoImportNewHistoryOnLaunch = $0; appState.persistState() }
+                ))
+                .font(.caption.weight(.medium))
                 Toggle("Add chats to sidebar", isOn: $includeInChatSidebar)
                     .font(.caption)
                 Toggle("Link contexts in MEMORY.md", isOn: $linkContextsInCoreMemory)

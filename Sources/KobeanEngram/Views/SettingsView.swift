@@ -194,7 +194,47 @@ public struct SettingsView: View {
                     .padding(6)
                 }
 
-                // 3. External CLI Bridge
+                // 4. Historical Memory Auto-Import on Launch
+                GroupBox("Historical AI Memory Sync (Auto-Import on Launch)") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Automatically discover & import new local AI history on launch", isOn: Binding(
+                            get: { appState.settings.autoImportNewHistoryOnLaunch },
+                            set: { appState.settings.autoImportNewHistoryOnLaunch = $0; appState.persistState() }
+                        ))
+                        .fontWeight(.medium)
+
+                        Toggle("Add signposts for imported global/project contexts into MEMORY.md", isOn: Binding(
+                            get: { appState.settings.autoImportLinkContextsInCoreMemory },
+                            set: { appState.settings.autoImportLinkContextsInCoreMemory = $0; appState.persistState() }
+                        ))
+                        .disabled(!appState.settings.autoImportNewHistoryOnLaunch)
+
+                        Text("Scans Gemini CLI, Antigravity CLI, GitHub Copilot CLI, OpenCode DB, Claude Code, Codex CLI, LM Studio, Ollama Desktop, Aider, and project context files. Only unseen items are imported (tracked by SHA-256 fingerprint) and sensitive info is always redacted before writing.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await appState.syncNewHistoricalItems(isLaunchSync: false) }
+                            } label: {
+                                if appState.isImportingHistory || appState.isDiscoveringHistory {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("Sync New Items Now", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isImportingHistory || appState.isDiscoveringHistory)
+
+                            Text("\(appState.importedReceipts.count) item(s) imported so far")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                // 5. External CLI Bridge
                 GroupBox("External Terminal AI Tool Bridge") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Export a compact `ENGRAM_CONTEXT.md` inside your vault so external CLI tools (`claude`, `gemini`, `codex`, `aider`, `opencode`) can also read your persistent KobeanEngram memory if you run them from Terminal.")

@@ -65,6 +65,7 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
         found.append(contentsOf: discoverClaudeCode(homeURL: homeURL))
         found.append(contentsOf: discoverCodexCLI(homeURL: homeURL))
         found.append(contentsOf: discoverLMStudio(homeURL: homeURL))
+        found.append(contentsOf: discoverOllamaDesktop(homeURL: homeURL))
         found.append(contentsOf: discoverAider(homeURL: homeURL))
 
         var scanRoots = defaultWorkspaceScanRoots(homeURL: homeURL)
@@ -469,6 +470,62 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
         return results
     }
 
+    private func discoverOllamaDesktop(homeURL: URL) -> [DiscoveredMemoryArtifact] {
+        let dbURL = homeURL.appendingPathComponent("Library/Application Support/Ollama/db.sqlite")
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return [] }
+        return discoverOllamaSQLiteChats(dbURL: dbURL)
+    }
+
+    public func discoverOllamaSQLiteChats(dbURL: URL) -> [DiscoveredMemoryArtifact] {
+        var db: OpaquePointer?
+        let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(dbURL.path, &db, openFlags, nil) == SQLITE_OK, let db else {
+            return []
+        }
+        defer { sqlite3_close(db) }
+
+        var results: [DiscoveredMemoryArtifact] = []
+        let sql = """
+        SELECT c.id, COALESCE(c.title, ''), COALESCE(c.created_at, ''),
+               (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) as msg_count
+        FROM chats c
+        ORDER BY c.created_at DESC
+        LIMIT 200;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return []
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let idPtr = sqlite3_column_text(stmt, 0) else { continue }
+            let chatID = String(cString: idPtr)
+            let rawTitle = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            let createdStr = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+            let msgCount = Int(sqlite3_column_int(stmt, 3))
+            guard msgCount > 0 else { continue }
+
+            let createdAt = Self.parseFlexibleDate(createdStr) ?? Date()
+            let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Ollama Chat (\(String(chatID.prefix(8))))"
+                : "Ollama: \(rawTitle)"
+
+            results.append(DiscoveredMemoryArtifact(
+                source: .ollamaDesktop,
+                kind: .chatSession,
+                title: title,
+                projectTag: "ollama",
+                sourcePath: dbURL.path,
+                recordIdentifier: chatID,
+                fileSizeBytes: msgCount * 280,
+                modifiedAt: createdAt,
+                detail: "\(msgCount) messages · Ollama Desktop DB"
+            ))
+        }
+        return results
+    }
+
     private func discoverAider(homeURL: URL) -> [DiscoveredMemoryArtifact] {
         var results: [DiscoveredMemoryArtifact] = []
         let globalHistory = homeURL.appendingPathComponent(".aider.chat.history.md")
@@ -691,5 +748,23 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
         // Handle milliseconds vs seconds
         let seconds = raw > 10_000_000_000 ? Double(raw) / 1000.0 : Double(raw)
         return Date(timeIntervalSince1970: seconds)
+    }
+
+    public static func parseFlexibleDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let epoch = Int64(trimmed) {
+            return dateFromEpoch(epoch)
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: trimmed) { return d }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: trimmed) { return d }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return df.date(from: trimmed)
     }
 }

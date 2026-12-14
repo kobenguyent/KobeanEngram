@@ -135,6 +135,9 @@ public final class AppState: ObservableObject {
 
         Task {
             await refreshProviders()
+            if settings.autoImportNewHistoryOnLaunch {
+                await syncNewHistoricalItems(isLaunchSync: true)
+            }
             if settings.checkUpdatesOnLaunch {
                 await checkForUpdates(userInitiated: false)
             }
@@ -304,6 +307,72 @@ public final class AppState: ObservableObject {
     }
 
     // MARK: - Historical Auto-Discovery, Locate, Extract & Import
+
+    /// Auto-discovers all local AI histories and automatically imports ONLY new unseen items
+    /// (with sensitive-data redaction & SHA-256 fingerprint deduplication).
+    public func syncNewHistoricalItems(isLaunchSync: Bool = false) async {
+        guard !isDiscoveringHistory, !isImportingHistory else { return }
+        isDiscoveringHistory = true
+        isImportingHistory = true
+        importProgressFraction = 0.05
+        importProgressText = isLaunchSync ? "Scanning for new AI history on launch…" : "Scanning for new AI history…"
+
+        let store = MarkdownVaultStore(rootPath: settings.vaultPath, redactionPolicy: settings.redaction)
+        let discovery = discoveryService
+        let importer = historyImporter
+        let policy = settings.redaction
+        let existingSnapshot = importedReceipts
+        let options = HistoricalImportOptions(
+            reimportExisting: false,
+            includeInChatSidebar: false,
+            linkImportedContextsInCoreMemory: settings.autoImportLinkContextsInCoreMemory
+        )
+
+        let progressHandler: @Sendable (Int, Int, String) -> Void = { [weak self] current, total, title in
+            let fraction = Double(current) / Double(max(1, total))
+            Task { @MainActor [weak self] in
+                self?.importProgressFraction = fraction
+                self?.importProgressText = "Auto-importing \(current)/\(total): \(title)"
+            }
+        }
+
+        let (discovered, summary, updatedReceipts) = await Task.detached(priority: .utility) { () -> ([DiscoveredMemoryArtifact], HistoricalImportSummary, [String: ImportedArtifactReceipt]) in
+            var receipts = existingSnapshot
+            let result = importer.syncNewItemsOnLaunch(
+                discoveryService: discovery,
+                into: store,
+                existingReceipts: &receipts,
+                redactionPolicy: policy,
+                options: options,
+                onProgress: progressHandler
+            )
+            return (result.discovered, result.summary, receipts)
+        }.value
+
+        discoveredArtifacts = discovered
+        importedReceipts = updatedReceipts
+        isDiscoveringHistory = false
+        isImportingHistory = false
+        importProgressFraction = 1.0
+        importProgressText = ""
+
+        if summary.importedCount > 0 {
+            lastImportSummary = summary
+            reloadVault()
+            _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+            persistState()
+
+            var msg = isLaunchSync
+                ? "Auto-imported \(summary.importedCount) new AI history item(s) on launch"
+                : "Synced \(summary.importedCount) new AI history item(s) into memory vault"
+            if summary.totalSensitiveItemsRedacted > 0 {
+                msg += " · redacted \(summary.totalSensitiveItemsRedacted) sensitive item(s)"
+            }
+            flashStatus(msg)
+        } else if !isLaunchSync {
+            flashStatus("All \(discovered.count) discovered AI history item(s) are already up to date in your vault")
+        }
+    }
 
     public func runHistoricalAutoDiscovery(additionalRoots: [URL] = []) async {
         guard !isDiscoveringHistory else { return }
