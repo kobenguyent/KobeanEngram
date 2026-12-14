@@ -5,22 +5,31 @@ import Foundation
 public struct LocalCLIProviderClient: Sendable {
     public init() {}
 
+    public enum AntigravityStreamEvent: Equatable, Sendable {
+        case status(String)
+        case textDelta(String)
+        case finalResponse(String)
+    }
+
     public struct CLIInvocation: Equatable, Sendable {
         public let executablePath: String
         public let arguments: [String]
         public let stdinPayload: String?
         public let extraEnvironment: [String: String]
+        public let usesAntigravityStreamJSON: Bool
 
         public init(
             executablePath: String,
             arguments: [String],
             stdinPayload: String?,
-            extraEnvironment: [String: String] = [:]
+            extraEnvironment: [String: String] = [:],
+            usesAntigravityStreamJSON: Bool = false
         ) {
             self.executablePath = executablePath
             self.arguments = arguments
             self.stdinPayload = stdinPayload
             self.extraEnvironment = extraEnvironment
+            self.usesAntigravityStreamJSON = usesAntigravityStreamJSON
         }
     }
 
@@ -52,8 +61,8 @@ public struct LocalCLIProviderClient: Sendable {
             )
 
         case .antigravityCLI:
-            // `agy --output-format text --disable-slash-commands [--model <id>] -p <prompt>`
-            var args: [String] = ["--output-format", "text", "--disable-slash-commands"]
+            // Use `--output-format stream-json` so KobeanEngram streams live tool steps & token deltas in real time!
+            var args: [String] = ["--output-format", "stream-json", "--disable-slash-commands"]
             if hasExplicitModel {
                 args.append(contentsOf: ["--model", model])
             }
@@ -61,7 +70,8 @@ public struct LocalCLIProviderClient: Sendable {
             return CLIInvocation(
                 executablePath: executablePath,
                 arguments: args,
-                stdinPayload: nil
+                stdinPayload: nil,
+                usesAntigravityStreamJSON: true
             )
 
         case .claudeCLI:
@@ -113,6 +123,7 @@ public struct LocalCLIProviderClient: Sendable {
 
     public func stream(
         request: ProviderTurnRequest,
+        onStatus: (@Sendable (String) -> Void)? = nil,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         guard let exe = LocalProviderDetector.findExecutable(
@@ -130,10 +141,13 @@ public struct LocalCLIProviderClient: Sendable {
             userPrompt: request.userPrompt
         )
 
+        onStatus?("Launching \(request.provider.name)…")
+
         return try await withTaskCancellationHandler {
             try await runStreamingProcess(
                 invocation: invocation,
                 workingDirectory: request.workingDirectory,
+                onStatus: onStatus,
                 onDelta: onDelta
             )
         } onCancel: {
@@ -170,6 +184,7 @@ public struct LocalCLIProviderClient: Sendable {
     private func runStreamingProcess(
         invocation: CLIInvocation,
         workingDirectory: String,
+        onStatus: (@Sendable (String) -> Void)?,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         let process = Process()
@@ -201,10 +216,46 @@ public struct LocalCLIProviderClient: Sendable {
             private let lock = NSLock()
             private var stdoutData = Data()
             private var stderrData = Data()
+            private var lineBuffer = ""
+            private var parsedStreamText = ""
+            private var finalResultFallback: String?
 
-            func appendStdout(_ data: Data) {
+            func appendRawStdout(_ data: Data) {
                 lock.lock()
                 stdoutData.append(data)
+                lock.unlock()
+            }
+
+            func consumeStreamJSONChunk(_ text: String) -> [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                lineBuffer += text
+                var completeLines: [String] = []
+                while let nl = lineBuffer.firstIndex(of: "\n") {
+                    let line = String(lineBuffer[..<nl])
+                    lineBuffer = String(lineBuffer[lineBuffer.index(after: nl)...])
+                    completeLines.append(line)
+                }
+                return completeLines
+            }
+
+            func drainRemainingLine() -> String? {
+                lock.lock()
+                defer { lock.unlock() }
+                let rem = lineBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                lineBuffer = ""
+                return rem.isEmpty ? nil : rem
+            }
+
+            func appendParsedDelta(_ delta: String) {
+                lock.lock()
+                parsedStreamText += delta
+                lock.unlock()
+            }
+
+            func setFinalResultFallback(_ response: String) {
+                lock.lock()
+                finalResultFallback = response
                 lock.unlock()
             }
 
@@ -214,23 +265,53 @@ public struct LocalCLIProviderClient: Sendable {
                 lock.unlock()
             }
 
-            func snapshot() -> (stdout: String, stderr: String) {
+            func snapshot(usesStreamJSON: Bool) -> (stdout: String, stderr: String) {
                 lock.lock()
                 defer { lock.unlock() }
-                return (
-                    String(data: stdoutData, encoding: .utf8) ?? "",
-                    String(data: stderrData, encoding: .utf8) ?? ""
-                )
+                let errStr = String(data: stderrData, encoding: .utf8) ?? ""
+                if usesStreamJSON {
+                    let streamed = parsedStreamText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !streamed.isEmpty {
+                        return (streamed, errStr)
+                    }
+                    if let fallback = finalResultFallback?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !fallback.isEmpty {
+                        return (fallback, errStr)
+                    }
+                }
+                return (String(data: stdoutData, encoding: .utf8) ?? "", errStr)
             }
         }
 
         let accumulator = PipeAccumulator()
+        let isStreamJSON = invocation.usesAntigravityStreamJSON
+
+        let handleStreamJSONLine: @Sendable (String) -> Void = { line in
+            let events = Self.parseAntigravityStreamJSONLine(line)
+            for event in events {
+                switch event {
+                case .status(let msg):
+                    onStatus?(msg)
+                case .textDelta(let delta):
+                    accumulator.appendParsedDelta(delta)
+                    onDelta(delta)
+                case .finalResponse(let resp):
+                    accumulator.setFinalResultFallback(resp)
+                }
+            }
+        }
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             guard !chunk.isEmpty else { return }
-            accumulator.appendStdout(chunk)
-            if let text = String(data: chunk, encoding: .utf8), !text.isEmpty {
+            accumulator.appendRawStdout(chunk)
+            guard let text = String(data: chunk, encoding: .utf8), !text.isEmpty else { return }
+
+            if isStreamJSON {
+                for line in accumulator.consumeStreamJSONChunk(text) {
+                    handleStreamJSONLine(line)
+                }
+            } else {
                 let cleaned = Self.stripANSIEscapes(text)
                 if !cleaned.isEmpty {
                     onDelta(cleaned)
@@ -250,23 +331,32 @@ public struct LocalCLIProviderClient: Sendable {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
 
-                    // Drain any trailing bytes
                     let tailOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
                     let tailErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
 
                     if !tailOut.isEmpty {
-                        accumulator.appendStdout(tailOut)
+                        accumulator.appendRawStdout(tailOut)
                         if let text = String(data: tailOut, encoding: .utf8), !text.isEmpty {
-                            let cleaned = Self.stripANSIEscapes(text)
-                            if !cleaned.isEmpty {
-                                onDelta(cleaned)
+                            if isStreamJSON {
+                                for line in accumulator.consumeStreamJSONChunk(text) {
+                                    handleStreamJSONLine(line)
+                                }
+                            } else {
+                                let cleaned = Self.stripANSIEscapes(text)
+                                if !cleaned.isEmpty {
+                                    onDelta(cleaned)
+                                }
                             }
                         }
+                    }
+                    if isStreamJSON, let rem = accumulator.drainRemainingLine() {
+                        handleStreamJSONLine(rem)
                     }
                     if !tailErr.isEmpty {
                         accumulator.appendStderr(tailErr)
                     }
-                    let (rawOut, rawErr) = accumulator.snapshot()
+
+                    let (rawOut, rawErr) = accumulator.snapshot(usesStreamJSON: isStreamJSON)
                     let finalOut = Self.stripANSIEscapes(rawOut).trimmingCharacters(in: .whitespacesAndNewlines)
                     let finalErr = Self.stripANSIEscapes(rawErr).trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -299,6 +389,77 @@ public struct LocalCLIProviderClient: Sendable {
                 process.terminate()
             }
         }
+    }
+
+    /// Parses one NDJSON line emitted by `agy --output-format stream-json`.
+    public static func parseAntigravityStreamJSONLine(_ rawLine: String) -> [AntigravityStreamEvent] {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let event = obj["event"] as? String else {
+            return []
+        }
+
+        switch event {
+        case "init":
+            return [.status("Connected to Antigravity agent…")]
+
+        case "step_update":
+            guard let su = obj["step_update"] as? [String: Any] else { return [] }
+            let stepIdx = su["step_index"] as? Int ?? 0
+            let state = (su["state"] as? String ?? "").uppercased()
+            let stepType = (su["step_type"] as? String ?? "").lowercased()
+
+            var out: [AntigravityStreamEvent] = []
+            if let delta = su["text_delta"] as? String, !delta.isEmpty {
+                out.append(.textDelta(delta))
+            }
+
+            if stepType == "tool" {
+                let toolName = (su["tool_name"] as? String) ?? "tool"
+                let detail = summarizeToolTarget(toolName: toolName, toolInfo: su["tool_info"] as? [String: Any])
+                if state == "ACTIVE" {
+                    out.append(.status("Step \(stepIdx) · Running \(toolName)\(detail)…"))
+                } else if state == "DONE" {
+                    let dur = (su["duration_seconds"] as? Double).map { String(format: " (%.1fs)", $0) } ?? ""
+                    out.append(.status("✓ Step \(stepIdx) · \(toolName)\(detail)\(dur)"))
+                }
+            } else if stepType == "agent_response" && state == "DONE" && out.isEmpty {
+                out.append(.status("Step \(stepIdx) · Planning next action…"))
+            }
+            return out
+
+        case "result":
+            guard let res = obj["result"] as? [String: Any] else { return [] }
+            var out: [AntigravityStreamEvent] = []
+            if let resp = res["response"] as? String, !resp.isEmpty {
+                out.append(.finalResponse(resp))
+            }
+            if let dur = res["duration_seconds"] as? Double {
+                out.append(.status(String(format: "Completed in %.1fs", dur)))
+            }
+            return out
+
+        default:
+            return []
+        }
+    }
+
+    private static func summarizeToolTarget(toolName: String, toolInfo: [String: Any]?) -> String {
+        guard let params = toolInfo?["parameters"] as? [String: Any] else { return "" }
+        for key in ["Path", "path", "toolSummary", "ToolName", "CommandLine", "query"] {
+            if let val = params[key] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let compact: String
+                if key.lowercased() == "path" {
+                    compact = URL(fileURLWithPath: val).lastPathComponent
+                } else {
+                    compact = val.count > 44 ? String(val.prefix(43)) + "…" : val
+                }
+                return " (\(compact))"
+            }
+        }
+        return ""
     }
 
     public static func stripANSIEscapes(_ text: String) -> String {

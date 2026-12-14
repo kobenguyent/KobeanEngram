@@ -63,6 +63,9 @@ public final class AppState: ObservableObject {
     // Chat Streaming State
     @Published public var isGenerating: Bool = false
     @Published public var isDistilling: Bool = false
+    @Published public var generationStartedAt: Date?
+    @Published public var liveActivityStatus: String = ""
+    @Published public var liveActivityHistory: [String] = []
     @Published public var activeRecallBundle: RecallBundle?
     @Published public var inspectedMessageRecall: [RecallHitSnapshot]?
     @Published public var chatErrorMessage: String?
@@ -660,6 +663,9 @@ public final class AppState: ObservableObject {
         generationTask?.cancel()
         generationTask = nil
         isGenerating = false
+        generationStartedAt = nil
+        liveActivityStatus = ""
+        liveActivityHistory = []
     }
 
     public func sendMessage(_ rawInput: String) {
@@ -789,17 +795,37 @@ public final class AppState: ObservableObject {
         )
 
         isGenerating = true
+        generationStartedAt = Date()
+        liveActivityStatus = "Recalled \(recallBundle.hits.count) engram(s) · Contacting \(provider.name)…"
+        liveActivityHistory = []
         let sessionID = sessions[sessionIdx].id
 
         generationTask = Task { [weak self] in
             guard let self else { return }
-            do {
-                let rawReply = try await self.providerRouter.streamTurn(request) { [weak self] delta in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        self.appendStreamDelta(delta, sessionID: sessionID, messageID: assistantID)
+            let statusCallback: @Sendable (String) -> Void = { [weak self] statusLine in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.liveActivityStatus = statusLine
+                    if self.liveActivityHistory.last != statusLine {
+                        self.liveActivityHistory.append(statusLine)
+                        if self.liveActivityHistory.count > 12 {
+                            self.liveActivityHistory.removeFirst(self.liveActivityHistory.count - 12)
+                        }
                     }
                 }
+            }
+            let deltaCallback: @Sendable (String) -> Void = { [weak self] delta in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.appendStreamDelta(delta, sessionID: sessionID, messageID: assistantID)
+                }
+            }
+            do {
+                let rawReply = try await self.providerRouter.streamTurn(
+                    request,
+                    onStatus: statusCallback,
+                    onDelta: deltaCallback
+                )
 
                 await MainActor.run {
                     let cleanReply = MemoryExtractor.stripEngramNoteTags(from: rawReply)
@@ -813,11 +839,17 @@ public final class AppState: ObservableObject {
                         recalledPaths: recallBundle.hits.map(\.chunk.relativePath)
                     )
                     self.isGenerating = false
+                    self.generationStartedAt = nil
+                    self.liveActivityStatus = ""
+                    self.liveActivityHistory = []
                     self.generationTask = nil
                 }
             } catch is CancellationError {
                 await MainActor.run {
                     self.isGenerating = false
+                    self.generationStartedAt = nil
+                    self.liveActivityStatus = ""
+                    self.liveActivityHistory = []
                     self.generationTask = nil
                 }
             } catch {
@@ -829,6 +861,9 @@ public final class AppState: ObservableObject {
                         self.sessions[sIdx].messages[mIdx].content = "_Error: \(error.localizedDescription)_"
                     }
                     self.isGenerating = false
+                    self.generationStartedAt = nil
+                    self.liveActivityStatus = ""
+                    self.liveActivityHistory = []
                     self.generationTask = nil
                     self.persistState()
                 }

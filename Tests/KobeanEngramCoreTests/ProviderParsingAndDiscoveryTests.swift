@@ -41,8 +41,18 @@ struct ProviderParsingAndDiscoveryTests {
             combinedPrompt: "MEMORY + PROMPT",
             userPrompt: "Hi"
         )
-        #expect(agyInv.arguments == ["--output-format", "text", "--disable-slash-commands", "--model", "gemini-4-neon-high", "-p", "MEMORY + PROMPT"])
+        #expect(agyInv.arguments == ["--output-format", "stream-json", "--disable-slash-commands", "--model", "gemini-4-neon-high", "-p", "MEMORY + PROMPT"])
         #expect(agyInv.stdinPayload == nil)
+        #expect(agyInv.usesAntigravityStreamJSON)
+
+        let toolActiveLine = #"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"/Users/dev/Ceptra/APIStudioView.swift"}}}}"#
+        #expect(LocalCLIProviderClient.parseAntigravityStreamJSONLine(toolActiveLine) == [.status("Step 2 · Running read_file (APIStudioView.swift)…")])
+
+        let deltaLine = #"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello!"}}"#
+        #expect(LocalCLIProviderClient.parseAntigravityStreamJSONLine(deltaLine) == [.textDelta("Hello!")])
+
+        let resultLine = #"{"event":"result","result":{"status":"SUCCESS","response":"Done!"}}"#
+        #expect(LocalCLIProviderClient.parseAntigravityStreamJSONLine(resultLine) == [.finalResponse("Done!")])
 
         let claudeProvider = AIProviderConfig(name: "Claude CLI", kind: .claudeCLI, model: "sonnet")
         let claudeInv = LocalCLIProviderClient.buildInvocation(

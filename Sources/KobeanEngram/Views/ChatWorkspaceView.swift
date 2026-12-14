@@ -292,14 +292,21 @@ public struct ChatWorkspaceView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                if msg.content.isEmpty && appState.isGenerating {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Thinking with recalled logbook context…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                let isActiveStreamingMessage = appState.isGenerating && msg.id == appState.currentSession?.messages.last?.id
+                if msg.content.isEmpty && isActiveStreamingMessage {
+                    liveProgressView
                 } else {
+                    if isActiveStreamingMessage && !appState.liveActivityStatus.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(appState.liveActivityStatus)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            elapsedTimerBadge
+                        }
+                    }
                     Text(LocalizedStringKey(msg.content))
                         .textSelection(.enabled)
                         .font(.body)
@@ -380,6 +387,49 @@ public struct ChatWorkspaceView: View {
             .frame(maxWidth: 780, alignment: isUser ? .trailing : .leading)
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    private var liveProgressView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(appState.liveActivityStatus.isEmpty ? "Thinking with recalled logbook context…" : appState.liveActivityStatus)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer()
+                elapsedTimerBadge
+            }
+
+            if !appState.liveActivityHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(appState.liveActivityHistory.suffix(4).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
+
+    private var elapsedTimerBadge: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = Int(max(0, context.date.timeIntervalSince(appState.generationStartedAt ?? context.date)))
+            let mins = elapsed / 60
+            let secs = elapsed % 60
+            Text(String(format: "%02d:%02d", mins, secs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.12), in: Capsule())
+        }
     }
 
     private func errorBanner(_ message: String) -> some View {

@@ -68,6 +68,7 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
 
     public func streamTurn(
         _ request: ProviderTurnRequest,
+        onStatus: (@Sendable (String) -> Void)? = nil,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         switch request.provider.kind {
@@ -80,7 +81,7 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
         case .ollama:
             return try await ollamaClient.stream(request: request, onDelta: onDelta)
         case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
-            return try await cliClient.stream(request: request, onDelta: onDelta)
+            return try await cliClient.stream(request: request, onStatus: onStatus, onDelta: onDelta)
         }
     }
 
