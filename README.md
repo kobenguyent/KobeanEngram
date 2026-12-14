@@ -46,6 +46,8 @@ Switch providers mid-conversation or across sessions — they all read and write
 - **Local Ollama:** Auto-discovers locally pulled models from `http://127.0.0.1:11434/api/tags` and streams natively via `/api/chat`.
 - **Cloud & Custom APIs (macOS Keychain Auth + Env Var Fallback):** OpenAI, Anthropic Claude, Google Gemini API, OpenRouter, and Custom OpenAI-Compatible endpoints (LM Studio, DeepSeek, Groq, xAI, vLLM).
 
+- **External AI Migration & Auto-Discovery (`⇧⌘I`):** Automatically locates, previews, redacts, and imports pre-existing memories, context files (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `QODER.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`), and historical chat sessions from **Gemini CLI**, **Antigravity CLI**, **GitHub Copilot CLI**, **OpenCode (`opencode.db`)**, **Claude Code**, **Codex CLI**, **LM Studio**, **Aider**, and manual **ChatGPT / Claude.ai `conversations.json`** exports — with SHA-256 fingerprint deduplication so re-scans never duplicate imports!
+
 ### Built-in Slash Commands
 - `/remember <fact>` — Immediately pins a standing rule or fact into `MEMORY.md` (zero API tokens).
 - `/recall <query>` — Previews ranked BM25 + temporal decay recall hits from your vault.

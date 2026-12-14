@@ -43,6 +43,8 @@ public struct RootView: View {
                         ChatWorkspaceView()
                     case .vault:
                         VaultExplorerView()
+                    case .importHistory:
+                        ImportMigrationView()
                     case .providers:
                         ProvidersView()
                     case .settings:
@@ -117,6 +119,16 @@ public struct RootView: View {
                                     Text("\(appState.vaultStats.logbookCount + appState.vaultStats.topicCount)")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
+                                } else if dest == .importHistory {
+                                    let newCount = appState.discoveredArtifacts.filter { appState.importedReceipts[$0.id] == nil }.count
+                                    if newCount > 0 {
+                                        Text("\(newCount)")
+                                            .font(.caption2.monospacedDigit())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
                                 }
                             }
                             .padding(.vertical, 3)

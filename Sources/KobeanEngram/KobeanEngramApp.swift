@@ -59,6 +59,12 @@ struct KobeanEngramApp: App {
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(appState.isDistilling)
 
+                Button("Auto-Discover & Import Past AI History…") {
+                    appState.selectedDestination = .importHistory
+                    Task { await appState.runHistoricalAutoDiscovery() }
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("Export External CLI Bridge (ENGRAM_CONTEXT.md)") {

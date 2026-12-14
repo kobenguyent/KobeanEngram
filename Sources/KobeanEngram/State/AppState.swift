@@ -7,6 +7,7 @@ import SwiftUI
 public enum SidebarDestination: String, Hashable, CaseIterable, Identifiable {
     case chat
     case vault
+    case importHistory
     case providers
     case settings
 
@@ -16,6 +17,7 @@ public enum SidebarDestination: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .chat: return "AI Workspace"
         case .vault: return "Memory Logbook"
+        case .importHistory: return "Import & Migrate"
         case .providers: return "AI Providers"
         case .settings: return "Settings & Brain"
         }
@@ -25,6 +27,7 @@ public enum SidebarDestination: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .chat: return "bubble.left.and.text.bubble.right"
         case .vault: return "book.pages"
+        case .importHistory: return "tray.and.arrow.down"
         case .providers: return "cpu"
         case .settings: return "slider.horizontal.3"
         }
@@ -69,6 +72,15 @@ public final class AppState: ObservableObject {
     @Published public var vaultStats: VaultStats = VaultStats()
     @Published public var selectedDocumentPath: String?
 
+    // Historical Import & Auto-Discovery State
+    @Published public var discoveredArtifacts: [DiscoveredMemoryArtifact] = []
+    @Published public var importedReceipts: [String: ImportedArtifactReceipt] = [:]
+    @Published public var isDiscoveringHistory: Bool = false
+    @Published public var isImportingHistory: Bool = false
+    @Published public var importProgressFraction: Double = 0
+    @Published public var importProgressText: String = ""
+    @Published public var lastImportSummary: HistoricalImportSummary?
+
     // Updates
     @Published public var updateState: UpdateUIState = .idle
 
@@ -78,6 +90,9 @@ public final class AppState: ObservableObject {
     public let secretStore = KeychainSecretStore.shared
     public let providerRouter = UnifiedProviderRouter()
     public let updateService = UpdateService()
+    public let discoveryService = HistoricalMemoryDiscoveryService()
+    public let historyExtractor = HistoricalMemoryExtractor()
+    public let historyImporter = HistoricalMemoryImporter()
 
     private var generationTask: Task<Void, Never>?
     private let supportDir: URL
@@ -95,9 +110,12 @@ public final class AppState: ObservableObject {
             ?? AIProviderConfig.defaultProviders()
         let loadedSessions = Self.loadJSON([ChatSession].self, from: dir.appendingPathComponent("sessions.json"))
             ?? []
+        let loadedReceipts = Self.loadJSON([String: ImportedArtifactReceipt].self, from: dir.appendingPathComponent("imported-manifest.json"))
+            ?? [:]
 
         self.settings = loadedSettings
         self.providers = loadedProviders
+        self.importedReceipts = loadedReceipts
         self.vaultStore = MarkdownVaultStore(rootPath: loadedSettings.vaultPath, redactionPolicy: loadedSettings.redaction)
 
         if loadedSessions.isEmpty {
@@ -161,6 +179,7 @@ public final class AppState: ObservableObject {
             return copy
         }
         Self.saveJSON(sanitizedSessions, to: supportDir.appendingPathComponent("sessions.json"))
+        Self.saveJSON(importedReceipts, to: supportDir.appendingPathComponent("imported-manifest.json"))
     }
 
     private static func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
@@ -282,6 +301,129 @@ public final class AppState: ObservableObject {
     public func openVaultInFinder() {
         try? vaultStore.ensureVaultStructure()
         NSWorkspace.shared.open(vaultStore.rootURL)
+    }
+
+    // MARK: - Historical Auto-Discovery, Locate, Extract & Import
+
+    public func runHistoricalAutoDiscovery(additionalRoots: [URL] = []) async {
+        guard !isDiscoveringHistory else { return }
+        isDiscoveringHistory = true
+        let excludePath = settings.vaultPath
+        let service = discoveryService
+
+        let found = await Task.detached(priority: .userInitiated) {
+            service.discoverAll(
+                additionalWorkspaceRoots: additionalRoots,
+                excludeVaultPath: excludePath
+            )
+        }.value
+
+        discoveredArtifacts = found
+        isDiscoveringHistory = false
+        let newCount = found.filter { importedReceipts[$0.id] == nil }.count
+        flashStatus("Discovered \(found.count) historical AI item(s) across your Mac (\(newCount) new)")
+    }
+
+    public func locateAndScanCustomURL(_ url: URL) async {
+        let excludePath = settings.vaultPath
+        let service = discoveryService
+
+        let customFound = await Task.detached(priority: .userInitiated) {
+            service.discoverCustomLocation(url: url, excludeVaultPath: excludePath)
+        }.value
+
+        guard !customFound.isEmpty else {
+            flashStatus("No supported AI memory, context, or chat files found in \(url.lastPathComponent)")
+            return
+        }
+
+        var mergedByID = Dictionary(uniqueKeysWithValues: discoveredArtifacts.map { ($0.id, $0) })
+        for item in customFound {
+            mergedByID[item.id] = item
+        }
+        discoveredArtifacts = mergedByID.values.sorted { $0.modifiedAt > $1.modifiedAt }
+        flashStatus("Located \(customFound.count) importable item(s) from \(url.lastPathComponent)")
+    }
+
+    public func revealArtifactInFinder(_ artifact: DiscoveredMemoryArtifact) {
+        let url = URL(fileURLWithPath: artifact.sourcePath)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            flashStatus("File no longer exists at \(artifact.sourcePath)")
+        }
+    }
+
+    public func extractPreview(for artifact: DiscoveredMemoryArtifact) async -> Result<ExtractedHistoricalRecord, Error> {
+        let extractor = historyExtractor
+        let policy = settings.redaction
+        return await Task.detached(priority: .userInitiated) {
+            do {
+                let record = try extractor.extract(artifact: artifact, redactionPolicy: policy)
+                return .success(record)
+            } catch {
+                return .failure(error)
+            }
+        }.value
+    }
+
+    public func importHistoricalArtifacts(
+        _ artifacts: [DiscoveredMemoryArtifact],
+        options: HistoricalImportOptions
+    ) async {
+        guard !isImportingHistory, !artifacts.isEmpty else { return }
+        isImportingHistory = true
+        importProgressFraction = 0.02
+        importProgressText = "Preparing import…"
+        lastImportSummary = nil
+
+        let store = MarkdownVaultStore(rootPath: settings.vaultPath, redactionPolicy: settings.redaction)
+        let importer = historyImporter
+        let policy = settings.redaction
+        let existingSnapshot = importedReceipts
+
+        let progressHandler: @Sendable (Int, Int, String) -> Void = { [weak self] current, total, title in
+            let fraction = Double(current) / Double(max(1, total))
+            Task { @MainActor [weak self] in
+                self?.importProgressFraction = fraction
+                self?.importProgressText = "Importing \(current)/\(total): \(title)"
+            }
+        }
+
+        let (summary, updatedReceipts) = await Task.detached(priority: .userInitiated) { () -> (HistoricalImportSummary, [String: ImportedArtifactReceipt]) in
+            var receipts = existingSnapshot
+            let result = importer.importArtifacts(
+                artifacts,
+                into: store,
+                existingReceipts: &receipts,
+                redactionPolicy: policy,
+                options: options,
+                onProgress: progressHandler
+            )
+            return (result, receipts)
+        }.value
+
+        importedReceipts = updatedReceipts
+        if options.includeInChatSidebar && !summary.importedChatSessions.isEmpty {
+            sessions.insert(contentsOf: summary.importedChatSessions, at: 0)
+        }
+        lastImportSummary = summary
+        isImportingHistory = false
+        importProgressFraction = 1.0
+        importProgressText = ""
+
+        reloadVault()
+        _ = try? ExternalBridgeExporter.exportBridgeSnapshot(store: vaultStore, recallEngine: recallEngine)
+        persistState()
+
+        var msg = "Imported \(summary.importedCount) item(s) into memory vault"
+        if summary.totalSensitiveItemsRedacted > 0 {
+            msg += " · redacted \(summary.totalSensitiveItemsRedacted) sensitive item(s)"
+        }
+        if summary.skippedAlreadyImportedCount > 0 {
+            msg += " · skipped \(summary.skippedAlreadyImportedCount) already imported"
+        }
+        flashStatus(msg)
     }
 
     // MARK: - Providers & Discovery
