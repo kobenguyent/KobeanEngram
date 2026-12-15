@@ -22,10 +22,10 @@ struct KobeanEngramApp: App {
         WindowGroup("KobeanEngram") {
             RootView()
                 .environmentObject(appState)
-                .frame(minWidth: 1020, minHeight: 680)
+                .frame(minWidth: 1040, minHeight: 680)
         }
-        .windowStyle(.automatic)
-        .defaultSize(width: 1280, height: 820)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1340, height: 860)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New AI Session") {
@@ -36,9 +36,46 @@ struct KobeanEngramApp: App {
 
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
+                    appState.showUpdateSheet = true
                     Task { await appState.checkForUpdates(userInitiated: true) }
                 }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Navigate") {
+                Button("AI Workspace") {
+                    appState.selectedDestination = .chat
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Memory Logbook") {
+                    appState.selectedDestination = .vault
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Import & Migrate") {
+                    appState.selectedDestination = .importHistory
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("AI Providers") {
+                    appState.selectedDestination = .providers
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Button("Settings & Brain") {
+                    appState.selectedDestination = .settings
+                }
+                .keyboardShortcut("5", modifiers: .command)
+
+                Divider()
+
+                Button("Toggle Recall Inspector") {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        appState.showRecallInspector.toggle()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: .command)
             }
 
             CommandMenu("Memory") {
