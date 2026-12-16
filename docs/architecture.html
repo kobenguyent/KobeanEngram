@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cognitive Architecture &amp; Privacy — KobeanEngram</title>
+  <meta name="description" content="Explore KobeanEngram's three-tier plain-Markdown vault, Okapi BM25 + exponential temporal decay scoring, 1-hop wikilink associative spread, and automatic sensitive data redaction." />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand-link" href="index.html">
+        <img src="assets/app-icon.png" alt="KobeanEngram Icon" width="34" height="34" />
+        <span>KobeanEngram</span>
+        <span class="brand-tag" data-latest-version>v1.5.0</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Overview</a>
+        <a href="index.html#showcase">Screenshots</a>
+        <a href="architecture.html" class="active">Architecture</a>
+        <a href="guide.html">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme"></button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+          Download macOS
+        </a>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Toggle menu" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">Cognitive Memory Engine</span>
+        <h1>Transparent, file-first AI memory.<br /><span class="gradient-text">Zero black boxes.</span></h1>
+        <p>Every formula, token budget cap, and redaction rule runs locally in pure Swift inside <code>KobeanEngramCore</code>. Explore the vault schema, test the live temporal decay curve, and try the privacy scrubber right in your browser.</p>
+      </div>
+    </section>
+
+    <!-- 1. Interactive Vault Explorer -->
+    <section class="section" style="padding-top: 12px;">
+      <div class="container">
+        <div class="section-header" style="text-align: left; margin-left: 0;">
+          <span class="eyebrow">Three-Tier Markdown Vault</span>
+          <h2>Inspect <code>~/KobeanEngramVault/</code></h2>
+          <p>Click any file below to see how Core, Episodic, Semantic, and External Bridge notes are structured as clean, Git-friendly, Obsidian-compatible Markdown.</p>
+        </div>
+
+        <div class="vault-explorer-widget">
+          <div class="vault-tree" role="tablist" aria-label="Vault files">
+            <button class="vault-file-btn active" type="button" data-vault-file="MEMORY.md">
+              <span>MEMORY.md</span>
+              <span class="tier-pill tone-amber">Core</span>
+            </button>
+            <button class="vault-file-btn" type="button" data-vault-file="USER.md">
+              <span>USER.md</span>
+              <span class="tier-pill tone-amber">Core</span>
+            </button>
+            <button class="vault-file-btn" type="button" data-vault-file="logbook/2026-12-16.md">
+              <span>logbook/2026-12-16.md</span>
+              <span class="tier-pill tone-emerald">Episodic</span>
+            </button>
+            <button class="vault-file-btn" type="button" data-vault-file="topics/swift-concurrency.md">
+              <span>topics/swift-concurrency.md</span>
+              <span class="tier-pill tone-sapphire">Semantic</span>
+            </button>
+            <button class="vault-file-btn" type="button" data-vault-file="ENGRAM_CONTEXT.md">
+              <span>ENGRAM_CONTEXT.md</span>
+              <span class="tier-pill tone-violet">CLI Bridge</span>
+            </button>
+          </div>
+          <div class="vault-preview">
+            <pre id="vault-file-preview"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Token Budget Allocation -->
+    <section class="section" style="padding-top: 24px;">
+      <div class="container">
+        <div class="card">
+          <span class="eyebrow">Strict Context Budgeting</span>
+          <h2 style="margin: 4px 0 8px; font-size: 1.55rem;">Default 2,400-Token Injection Budget</h2>
+          <p style="max-width: 760px;">KobeanEngram never dumps your entire history into a prompt. Every recall bundle enforces deterministic budget caps so prompts stay fast, focused, and economical across local and cloud models.</p>
+
+          <div class="budget-bar" role="img" aria-label="Token budget breakdown: 30% Core, 20% Recent Logbook, 38% Cue-Triggered BM25, 12% 1-Hop Spread">
+            <div class="budget-seg-core" title="Tier 1 Core Memory: up to 30% (~720 tokens)"></div>
+            <div class="budget-seg-recent" title="Tier 2 Today + Yesterday Continuity: up to 20% (~480 tokens)"></div>
+            <div class="budget-seg-cue" title="Cue-Triggered BM25 + Decay Hits"></div>
+            <div class="budget-seg-spread" title="1-Hop Wikilink & Tag Associative Spread"></div>
+          </div>
+
+          <div class="budget-legend">
+            <span><i class="legend-dot" style="background: var(--amber);"></i><strong>30% max</strong> Core Memory (<code>MEMORY.md</code> + <code>USER.md</code>)</span>
+            <span><i class="legend-dot" style="background: var(--emerald);"></i><strong>20% max</strong> Recent Continuity (Today + Yesterday)</span>
+            <span><i class="legend-dot" style="background: var(--sapphire);"></i><strong>Cue-Triggered</strong> BM25 + Temporal Decay</span>
+            <span><i class="legend-dot" style="background: var(--violet);"></i><strong>1-Hop Spread</strong> Activated <code>[[wikilinks]]</code> &amp; shared <code>#tags</code></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Live Interactive Temporal Decay & Recall Calculator -->
+    <section class="section" id="decay-simulator">
+      <div class="container">
+        <div class="section-header" style="text-align: left; margin-left: 0;">
+          <span class="eyebrow">Interactive Formula Explorer</span>
+          <h2>Temporal Decay &amp; Hybrid Recall Simulator</h2>
+          <p>Runs the exact ranking math from <code>TemporalRecallEngine.swift</code>: <code>recency = exp(-ln(2)/H × ageDays)</code> blended with normalized Okapi BM25, tier priority, typed signal importance, and active-project boost.</p>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="control-group">
+              <div class="control-label"><span>Memory Tier (Half-Life <code>H</code>)</span></div>
+              <div class="segmented">
+                <button class="seg-btn" type="button" data-calc-tier="core">Core (∞)</button>
+                <button class="seg-btn" type="button" data-calc-tier="semantic">Semantic (90d)</button>
+                <button class="seg-btn active" type="button" data-calc-tier="episodic">Episodic (14d)</button>
+                <button class="seg-btn" type="button" data-calc-tier="session">Session (7d)</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Memory Age</span>
+                <span class="control-value" id="val-age">14 days</span>
+              </div>
+              <input id="calc-age" type="range" min="0" max="120" step="1" value="14" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Normalized BM25 Lexical Relevance</span>
+                <span class="control-value" id="val-bm25">0.85</span>
+              </div>
+              <input id="calc-bm25" type="range" min="0.1" max="1.0" step="0.01" value="0.85" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Recency Weight (<code>w</code>, default <code>0.28</code>)</span>
+                <span class="control-value" id="val-weight">0.28</span>
+              </div>
+              <input id="calc-weight" type="range" min="0.0" max="0.7" step="0.01" value="0.28" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label"><span>Typed Signal Prefix Boost</span></div>
+              <div class="segmented">
+                <button class="seg-btn" type="button" data-calc-boost="1.0">Plain Note (1.0×)</button>
+                <button class="seg-btn active" type="button" data-calc-boost="1.25">Decision / Fix (1.25×)</button>
+                <button class="seg-btn" type="button" data-calc-boost="1.35">Rule / Preference (1.35×)</button>
+              </div>
+            </div>
+
+            <label style="display: inline-flex; align-items: center; gap: 9px; font-size: 0.88rem; cursor: pointer;">
+              <input id="calc-project" type="checkbox" checked />
+              <span>Matches active session <code>#project-tag</code> (<strong>1.25×</strong> boost)</span>
+            </label>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-top: 0;">Decay Curves Across Memory Tiers (0–120 Days)</h3>
+            <div class="decay-chart-wrap">
+              <svg id="decay-svg" viewBox="0 0 520 220" role="img" aria-label="Exponential temporal decay curves across Core, Semantic, Episodic, and Session memory tiers"></svg>
+            </div>
+            <div class="budget-legend" style="margin-top: 12px;">
+              <span><i class="legend-dot" style="background: var(--amber);"></i>Core (Pinned)</span>
+              <span><i class="legend-dot" style="background: var(--sapphire);"></i>Semantic (90d)</span>
+              <span><i class="legend-dot" style="background: var(--emerald);"></i>Episodic (14d)</span>
+              <span><i class="legend-dot" style="background: var(--violet);"></i>Session (7d)</span>
+            </div>
+
+            <div class="score-row">
+              <div class="score-box">
+                <strong id="out-recency" style="color: var(--emerald);">0.500</strong>
+                <span>Temporal Recency</span>
+              </div>
+              <div class="score-box">
+                <strong id="out-halflife" style="color: var(--cyan);">14d</strong>
+                <span>Tier Half-Life</span>
+              </div>
+              <div class="score-box">
+                <strong id="out-combined" class="gradient-text">1.17</strong>
+                <span>Combined Rank</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Live Privacy Redaction Sandbox -->
+    <section class="section" id="privacy-shield">
+      <div class="container">
+        <div class="section-header" style="text-align: left; margin-left: 0;">
+          <span class="eyebrow">Privacy-First Persistence</span>
+          <h2>Automatic Sensitive Data Redaction</h2>
+          <p>Before any text touches <code>MEMORY.md</code>, <code>logbook/*.md</code>, <code>topics/*.md</code>, <code>sessions/*.md</code>, <code>ENGRAM_CONTEXT.md</code>, or <code>sessions.json</code>, <code>SensitiveDataRedactor</code> scrubs credentials and PII locally. Test a sample payload below (100% in-browser).</p>
+        </div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="control-label">
+              <span>Sample Raw Prompt / Log Input</span>
+              <span class="mini-badge">Runs Locally in Browser</span>
+            </div>
+            <textarea id="redact-input" class="sandbox-textarea">Set OPENAI_API_KEY=sk-proj-9xK2mN8pQ4rT7vW1yZ3aB5cD6eF8gH0j
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123signatureXYZ
+DATABASE_URL=postgres://admin:Sup3rS3cretPass!@db.internal:5432/prod
+Contact alice.engineer@example.com about AKIAIOSFODNN7EXAMPLE.</textarea>
+          </div>
+
+          <div class="card">
+            <div class="control-label">
+              <span>Safe Redacted Markdown Output</span>
+              <span class="mini-badge" id="redact-count" style="color: var(--emerald); border-color: rgba(41,194,133,0.35);">Scrubbed</span>
+            </div>
+            <div id="redact-output" class="sandbox-output"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Native Module Architecture -->
+    <section class="section" style="padding-top: 20px;">
+      <div class="container">
+        <div class="bento-grid">
+          <article class="card">
+            <div class="card-icon tone-sapphire">⚙</div>
+            <h3><code>KobeanEngramCore</code></h3>
+            <p>Reusable SwiftPM library housing <code>MarkdownVaultStore</code>, <code>BM25Index</code>, <code>TemporalRecallEngine</code>, <code>SensitiveDataRedactor</code>, provider clients, historical importers, and SHA-256 updater.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon tone-violet">❖</div>
+            <h3><code>KobeanEngram</code> App</h3>
+            <p>Native macOS 14+ SwiftUI shell with <code>NavigationSplitView</code>, live Markdown renderer, real-time Antigravity CLI step streaming, and macOS Keychain secret management.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon tone-emerald">✓</div>
+            <h3>6 Focused Unit Test Suites</h3>
+            <p>Verified on macOS CI via <code>swift test --parallel</code> covering BM25 &amp; temporal decay, Markdown extraction, provider probing, historical migration, secret redaction, and updates.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand-link">
+        <img src="assets/app-icon.png" alt="KobeanEngram" width="28" height="28" style="width:28px;height:28px;" />
+        <span>KobeanEngram</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="guide.html">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+      <div class="footer-note">Plain-text local AI memory for macOS.</div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

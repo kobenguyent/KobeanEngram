@@ -100,10 +100,15 @@ public final class AppState: ObservableObject {
     private var generationTask: Task<Void, Never>?
     private let supportDir: URL
 
-    public init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
-        let dir = appSupport.appendingPathComponent("KobeanEngram", isDirectory: true)
+    public init(supportDirectory: URL? = nil, launchBackgroundTasks: Bool = true) {
+        let dir: URL
+        if let supportDirectory {
+            dir = supportDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
+            dir = appSupport.appendingPathComponent("KobeanEngram", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.supportDir = dir
 
@@ -142,13 +147,15 @@ public final class AppState: ObservableObject {
 
         reloadVault()
 
-        Task {
-            await refreshProviders()
-            if settings.autoImportNewHistoryOnLaunch {
-                await syncNewHistoricalItems(isLaunchSync: true)
-            }
-            if settings.checkUpdatesOnLaunch {
-                await checkForUpdates(userInitiated: false)
+        if launchBackgroundTasks {
+            Task {
+                await refreshProviders()
+                if settings.autoImportNewHistoryOnLaunch {
+                    await syncNewHistoricalItems(isLaunchSync: true)
+                }
+                if settings.checkUpdatesOnLaunch {
+                    await checkForUpdates(userInitiated: false)
+                }
             }
         }
     }

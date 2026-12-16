@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KobeanEngram — Persistent Markdown Memory for Every AI on Your Mac</title>
+  <meta name="description" content="A pure SwiftUI macOS application giving Claude, Gemini, Antigravity, Codex, Copilot, OpenCode, Ollama, and cloud APIs one shared human-like Markdown logbook & cognitive recall brain." />
+  <meta property="og:title" content="KobeanEngram — One Markdown Brain for Every AI on Your Mac" />
+  <meta property="og:description" content="File-first three-tier cognitive memory, BM25 + exponential temporal decay recall, automatic secret redaction, and 13 unified AI providers." />
+  <meta property="og:image" content="https://kobenguyent.github.io/KobeanEngram/screenshots/workspace-dark.png" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand-link" href="index.html">
+        <img src="assets/app-icon.png" alt="KobeanEngram Icon" width="34" height="34" />
+        <span>KobeanEngram</span>
+        <span class="brand-tag" data-latest-version>v1.5.0</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="index.html" class="active">Overview</a>
+        <a href="#showcase">Screenshots</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="guide.html">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme"></button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+          Download macOS
+        </a>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Toggle menu" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-icon-wrap">
+          <img src="assets/app-icon.png" alt="KobeanEngram macOS App Icon" width="88" height="88" />
+        </div>
+
+        <div class="hero-badge">
+          <span class="hero-badge-dot"></span>
+          <span>macOS 14+ Universal · Pure SwiftUI · Zero Dependencies · <strong data-latest-version>v1.5.0</strong></span>
+        </div>
+
+        <h1>
+          One human-like <span class="gradient-text">Markdown brain</span><br />
+          for every AI on your Mac.
+        </h1>
+
+        <p class="hero-subtitle">
+          Stop starting from scratch whenever you switch between Claude Code, Antigravity, Gemini CLI, Codex, Copilot, OpenCode, Ollama, or cloud APIs. KobeanEngram stores your durable knowledge as clean, redacted, Obsidian-ready Markdown — and recalls the right context automatically.
+        </p>
+
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Download Universal .dmg
+          </a>
+          <a class="btn btn-secondary" href="architecture.html">
+            Explore Cognitive Engine →
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">
+            View Source on GitHub
+          </a>
+        </div>
+
+        <div class="hero-meta">
+          <span>Apple Silicon &amp; Intel</span>
+          <span>·</span>
+          <span>MIT Licensed</span>
+          <span>·</span>
+          <span>100% Local Files (<code>~/KobeanEngramVault</code>)</span>
+          <span>·</span>
+          <span>In-App SHA-256 Self-Updater</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Screenshot Showcase -->
+    <section class="showcase-section" id="showcase">
+      <div class="container">
+        <div class="showcase-tabs" role="tablist" aria-label="Application screens">
+          <button class="tab-pill active" type="button" role="tab" aria-selected="true" data-shot="workspaceDark">
+            AI Workspace <span class="tab-shortcut">⌘1</span>
+          </button>
+          <button class="tab-pill" type="button" role="tab" aria-selected="false" data-shot="workspaceLight">
+            Light Mode
+          </button>
+          <button class="tab-pill" type="button" role="tab" aria-selected="false" data-shot="vault">
+            Memory Logbook <span class="tab-shortcut">⌘2</span>
+          </button>
+          <button class="tab-pill" type="button" role="tab" aria-selected="false" data-shot="migration">
+            Import &amp; Migrate <span class="tab-shortcut">⌘3</span>
+          </button>
+          <button class="tab-pill" type="button" role="tab" aria-selected="false" data-shot="providers">
+            AI Providers <span class="tab-shortcut">⌘4</span>
+          </button>
+          <button class="tab-pill" type="button" role="tab" aria-selected="false" data-shot="settings">
+            Privacy &amp; Brain <span class="tab-shortcut">⌘5</span>
+          </button>
+        </div>
+
+        <div class="showcase-stage">
+          <div class="showcase-frame" id="showcase-frame" title="Click to inspect full resolution">
+            <img
+              id="showcase-img"
+              src="screenshots/workspace-dark.png"
+              alt="KobeanEngram AI Workspace in macOS Dark Mode with Live Recall Inspector"
+              width="2100"
+              height="1290"
+            />
+            <span class="zoom-hint">Click to zoom</span>
+          </div>
+
+          <div class="showcase-caption-bar">
+            <div>
+              <p class="showcase-caption-title" id="showcase-title">AI Workspace &amp; Live Cognitive Recall Inspector</p>
+              <p class="showcase-caption-desc" id="showcase-desc">Switch providers mid-thread while inspecting exact BM25 + temporal decay scores, context token budget, logbook writes, and secret redaction badges.</p>
+            </div>
+            <div class="showcase-badges" id="showcase-badges">
+              <span class="mini-badge">Live BM25 + Decay</span>
+              <span class="mini-badge">Token Cap 2,400</span>
+              <span class="mini-badge">Redaction Shield</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Key Numbers -->
+    <section class="container">
+      <div class="stats-strip">
+        <div class="stat-card">
+          <div class="stat-value gradient-text">13</div>
+          <div class="stat-label">Unified AI Providers</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value gradient-text">13</div>
+          <div class="stat-label">Auto-Import Sources</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value gradient-text">0</div>
+          <div class="stat-label">Third-Party Dependencies</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value gradient-text">100%</div>
+          <div class="stat-label">Plain Markdown Ownership</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value gradient-text">SHA-256</div>
+          <div class="stat-label">Verified Self-Updates</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Engineered for Developers</span>
+          <h2>Memory that works the way human engineers actually think.</h2>
+          <p>No opaque vector database lock-in. Every decision, fix, and session lives as transparent Markdown you can inspect, edit, or commit to Git.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card">
+            <div class="card-icon tone-sapphire">⇄</div>
+            <h3>True Cross-Provider Continuity</h3>
+            <p>Start a debugging session in Claude Code CLI, switch to local Ollama offline, or finish in Antigravity CLI — every provider inherits the exact same recalled context and writes back to one logbook.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon tone-emerald">▤</div>
+            <h3>File-First Obsidian Vault</h3>
+            <p>Three clear tiers in <code>~/KobeanEngramVault/</code>: pinned <code>MEMORY.md</code> &amp; <code>USER.md</code>, daily episodic <code>logbook/</code> notes, and distilled semantic <code>topics/*.md</code> with <code>[[wikilinks]]</code>.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon tone-violet">◈</div>
+            <h3>Explainable Hybrid Recall</h3>
+            <p>Developer-aware Okapi BM25 blends with exponential temporal decay, typed signal boosts (<code>Rule:</code>, <code>Decision:</code>, <code>Fix:</code>), and 1-hop associative spread — inspected live on every turn.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon tone-coral">🛡</div>
+            <h3>Privacy-First Redaction Shield</h3>
+            <p><code>SensitiveDataRedactor</code> scrubs OpenAI/Anthropic/Gemini/AWS/GitHub/Stripe keys, PEM blocks, JWTs, auth headers, DB passwords, credit cards, SSNs, and custom terms before anything hits disk.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon tone-amber">⇩</div>
+            <h3>Zero-Effort History Migration</h3>
+            <p>Auto-discovers past chats and rule files (<code>CLAUDE.md</code>, <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>opencode.db</code>, Ollama Desktop, ChatGPT/Claude exports) with SHA-256 deduplication so re-scans never duplicate.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon tone-cyan">⚡</div>
+            <h3>Native SwiftUI &amp; Keychain</h3>
+            <p>Zero Electron overhead. Instant native split-view windowing, live Antigravity CLI tool-step streaming, macOS Keychain secret storage, and one-click detached self-updates.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5-Stage Cognitive Pipeline -->
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Cognitive Recall Pipeline</span>
+          <h2>Five transparent stages on every prompt.</h2>
+          <p>Strict token budgeting (default <code>2,400</code> tokens) guarantees relevant context without bloating your prompt window.</p>
+        </div>
+
+        <div class="pipeline-grid">
+          <div class="pipeline-step">
+            <span class="step-num">01</span>
+            <h4>Core Orientation</h4>
+            <p>Always injects compact <code>MEMORY.md</code> + <code>USER.md</code> rules. Pinned notes never decay.</p>
+            <span class="step-tag">Cap: 30% · Recency = 1.0</span>
+          </div>
+          <div class="pipeline-step">
+            <span class="step-num">02</span>
+            <h4>Working Continuity</h4>
+            <p>Loads the tail of today's and yesterday's episodic logbook for seamless multi-day flow.</p>
+            <span class="step-tag">Cap: 20% · 48h window</span>
+          </div>
+          <div class="pipeline-step">
+            <span class="step-num">03</span>
+            <h4>BM25 + Decay</h4>
+            <p>Splits <code>camelCase</code>, <code>snake_case</code>, and paths; blends relevance with exponential half-lives.</p>
+            <span class="step-tag">w = 0.28 · 14d / 90d H</span>
+          </div>
+          <div class="pipeline-step">
+            <span class="step-num">04</span>
+            <h4>1-Hop Spread</h4>
+            <p>Top 3 seeds activate linked <code>[[topic]]</code> notes and strongly shared project <code>#tags</code>.</p>
+            <span class="step-tag">Wikilinks + 1.25× project</span>
+          </div>
+          <div class="pipeline-step">
+            <span class="step-num">05</span>
+            <h4>Sleep / Distill</h4>
+            <p>Run <code>/distill</code> or <kbd>⇧⌘D</kbd> to consolidate daily logbooks into durable <code>topics/*.md</code>.</p>
+            <span class="step-tag">Episodic → Semantic</span>
+          </div>
+        </div>
+
+        <div style="text-align: center; margin-top: 28px;">
+          <a class="btn btn-secondary" href="architecture.html#decay-simulator">
+            Try the Live Temporal Decay &amp; Redaction Simulator →
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Provider & Import Ecosystem -->
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Universal Ecosystem</span>
+          <h2>Works with every tool already on your Mac.</h2>
+          <p>Auto-detects installed binaries even from Finder/Spotlight where GUI apps receive a minimal <code>$PATH</code>.</p>
+        </div>
+
+        <div class="ecosystem-grid">
+          <div class="card">
+            <h3>Local CLIs &amp; Ollama</h3>
+            <p>Zero API-key duplication — reuses your existing local CLI auth and local Ollama models.</p>
+            <div class="chip-list">
+              <span class="chip"><span class="chip-dot" style="background: var(--amber);"></span>Claude Code CLI</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--violet);"></span>Antigravity CLI (live steps)</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--sapphire);"></span>Gemini CLI</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--emerald);"></span>Ollama Local</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--cyan);"></span>OpenAI Codex CLI</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--indigo);"></span>GitHub Copilot CLI</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--emerald);"></span>OpenCode CLI</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--text-muted);"></span>Custom Local CLI</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Cloud &amp; Custom APIs</h3>
+            <p>Encrypted in macOS Keychain with automatic environment-variable fallback.</p>
+            <div class="chip-list">
+              <span class="chip"><span class="chip-dot" style="background: var(--emerald);"></span>OpenAI API</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--amber);"></span>Anthropic Claude API</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--sapphire);"></span>Google Gemini API</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--violet);"></span>OpenRouter</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--cyan);"></span>LM Studio / vLLM</span>
+              <span class="chip"><span class="chip-dot" style="background: var(--indigo);"></span>DeepSeek / Groq / xAI</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Historical Auto-Import (<kbd>⇧⌘I</kbd>)</h3>
+            <p>Bring your past AI memory and chats into one searchable, redacted vault.</p>
+            <div class="chip-list">
+              <span class="chip">CLAUDE.md &amp; GEMINI.md</span>
+              <span class="chip">AGENTS.md &amp; .cursorrules</span>
+              <span class="chip">Antigravity Transcripts</span>
+              <span class="chip">OpenCode SQLite DB</span>
+              <span class="chip">Ollama Desktop DB</span>
+              <span class="chip">Copilot Instructions</span>
+              <span class="chip">Codex &amp; Aider</span>
+              <span class="chip">ChatGPT / Claude Exports</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Install CTA -->
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Get Started in 30 Seconds</span>
+          <h2>Install on macOS 14+ — no account required.</h2>
+        </div>
+
+        <div class="install-grid">
+          <div class="cta-panel cta-panel-featured">
+            <div>
+              <span class="eyebrow">Recommended</span>
+              <h3 style="margin: 4px 0 10px; font-size: 1.45rem;">Pre-Built Universal macOS App</h3>
+              <p style="margin: 0 0 22px; color: var(--text-secondary);">
+                Download the latest Universal (<code>arm64</code> + <code>x86_64</code>) <code>.dmg</code> or <code>.zip</code> with verified <code>SHA256SUMS.txt</code>. Once installed, KobeanEngram self-updates directly inside the app via <kbd>⇧⌘U</kbd>.
+              </p>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+              <a class="btn btn-primary" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+                Download <span data-latest-version>v1.5.0</span> (.dmg)
+              </a>
+              <a class="btn btn-secondary" href="https://github.com/kobenguyent/KobeanEngram/releases" target="_blank" rel="noopener">
+                All Releases
+              </a>
+            </div>
+          </div>
+
+          <div class="cta-panel">
+            <div>
+              <span class="eyebrow">Build from Source</span>
+              <h3 style="margin: 4px 0 10px; font-size: 1.45rem;">Pure SwiftPM — Zero Dependencies</h3>
+              <p style="margin: 0 0 12px; color: var(--text-secondary);">
+                No Apple Developer account required. Optionally run <code>make cert</code> once so Keychain &amp; folder permissions persist across local rebuilds.
+              </p>
+              <div class="code-block">
+                <div class="code-header">
+                  <span class="code-dots"><i style="background:#f0525c"></i><i style="background:#f59e24"></i><i style="background:#29c285"></i>&nbsp; zsh</span>
+                  <button class="copy-btn" type="button" data-copy="install-cmd">Copy</button>
+                </div>
+                <pre id="install-cmd">git clone https://github.com/kobenguyent/KobeanEngram.git
+cd KobeanEngram
+make cert      # optional local signing cert
+make install   # build, sign, install to /Applications &amp; launch</pre>
+              </div>
+            </div>
+            <div style="margin-top: 8px;">
+              <a href="guide.html" style="color: var(--cyan); font-weight: 600; font-size: 0.9rem;">Read full setup, CLI bridge &amp; shortcuts guide →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand-link">
+        <img src="assets/app-icon.png" alt="KobeanEngram" width="28" height="28" style="width:28px;height:28px;" />
+        <span>KobeanEngram</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="guide.html">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+      </div>
+      <div class="footer-note">Plain-text local AI memory for macOS.</div>
+    </div>
+  </footer>
+
+  <!-- Full-Resolution Screenshot Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <div class="lightbox-inner">
+      <button class="lightbox-close" id="lightbox-close" type="button" aria-label="Close preview">×</button>
+      <img id="lightbox-img" src="" alt="" />
+      <div class="lightbox-caption" id="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <script src="site.js"></script>
+</body>
+</html>

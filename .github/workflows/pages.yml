@@ -1,0 +1,105 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Docs Assets & Links
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify local links and screenshot references
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          errors = []
+
+          # 1. Verify required GitHub Pages entry files exist
+          for req in ["docs/.nojekyll", "docs/index.html", "docs/architecture.html", "docs/guide.html", "docs/styles.css", "docs/site.js"]:
+              if not os.path.exists(req):
+                  errors.append(f"Missing required file: {req}")
+
+          # 2. Verify all local href/src references in docs/*.html resolve
+          attr_rx = re.compile(r'(?:href|src)="([^"]+)"')
+          for fn in sorted(os.listdir("docs")):
+              if not fn.endswith(".html"):
+                  continue
+              p = os.path.join("docs", fn)
+              with open(p, encoding="utf-8") as f:
+                  content = f.read()
+              for ref in attr_rx.findall(content):
+                  if ref.startswith(("http://", "https://", "mailto:", "#", "data:")):
+                      continue
+                  target = ref.split("#", 1)[0].split("?", 1)[0]
+                  if not target:
+                      continue
+                  resolved = os.path.normpath(os.path.join("docs", target))
+                  if not os.path.exists(resolved):
+                      errors.append(f"{p}: broken local reference '{ref}' -> '{resolved}'")
+
+          # 3. Verify all docs/ image references in README.md resolve
+          with open("README.md", encoding="utf-8") as f:
+              readme = f.read()
+          for ref in re.findall(r'(?:src|srcset)="(docs/[^"]+)"', readme):
+              if not os.path.exists(ref):
+                  errors.append(f"README.md: broken image reference '{ref}'")
+
+          if errors:
+              print("Verification failed:")
+              for e in errors:
+                  print(" -", e)
+              sys.exit(1)
+
+          print("All docs HTML links, scripts, stylesheets, and README screenshots verified.")
+          PY
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload docs/ artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

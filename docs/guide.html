@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Setup, Providers &amp; Shortcuts Guide — KobeanEngram</title>
+  <meta name="description" content="Install KobeanEngram on macOS, connect 13 local CLI & cloud AI providers, migrate historical AI sessions, export ENGRAM_CONTEXT.md, and master slash commands and keyboard shortcuts." />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand-link" href="index.html">
+        <img src="assets/app-icon.png" alt="KobeanEngram Icon" width="34" height="34" />
+        <span>KobeanEngram</span>
+        <span class="brand-tag" data-latest-version>v1.5.0</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Overview</a>
+        <a href="index.html#showcase">Screenshots</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="guide.html" class="active">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme"></button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+          Download macOS
+        </a>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Toggle menu" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">User &amp; Developer Guide</span>
+        <h1>Up and running in <span class="gradient-text">under a minute.</span></h1>
+        <p>Everything you need to install KobeanEngram on macOS 14+, unify your local &amp; cloud AI providers, migrate existing chat history, and fly with keyboard shortcuts.</p>
+      </div>
+    </section>
+
+    <!-- 1. Installation -->
+    <section class="section" style="padding-top: 12px;" id="install">
+      <div class="container">
+        <div class="install-grid">
+          <div class="card">
+            <span class="eyebrow">Option A · Pre-Built Universal App</span>
+            <h3>Download from GitHub Releases</h3>
+            <p style="margin-bottom: 16px;">Every tagged release ships Universal binaries (<code>arm64</code> + <code>x86_64</code>) packaged as <code>.dmg</code> and <code>.zip</code> alongside <code>SHA256SUMS.txt</code>.</p>
+            <ol style="padding-left: 20px; margin: 0 0 20px; color: var(--text-secondary); font-size: 0.92rem; line-height: 1.8;">
+              <li>Download the latest <code>KobeanEngram-*.dmg</code>.</li>
+              <li>Drag <strong>KobeanEngram.app</strong> into <code>/Applications</code>.</li>
+              <li>Launch — KobeanEngram automatically initializes <code>~/KobeanEngramVault</code> and probes installed CLIs and Ollama.</li>
+            </ol>
+            <a class="btn btn-primary btn-sm" href="https://github.com/kobenguyent/KobeanEngram/releases/latest" data-latest-dmg>
+              Download Latest <span data-latest-version>v1.5.0</span>
+            </a>
+          </div>
+
+          <div class="card">
+            <span class="eyebrow">Option B · Local Source Install</span>
+            <h3>Build Locally via SwiftPM</h3>
+            <p style="margin-bottom: 8px;">Requires macOS 14+ and Swift 5.9+ (Xcode or Command Line Tools). No Apple Developer account needed.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>zsh · local install &amp; development</span>
+                <button class="copy-btn" type="button" data-copy="guide-build">Copy</button>
+              </div>
+              <pre id="guide-build">git clone https://github.com/kobenguyent/KobeanEngram.git
+cd KobeanEngram
+
+# Optional once: keep Keychain &amp; folder permissions across rebuilds
+make cert
+
+# Build release, sign, install to /Applications &amp; launch
+make install
+
+# Development loop
+make test   # swift test --parallel
+make run    # launch debug build</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Providers Matrix -->
+    <section class="section" id="providers">
+      <div class="container">
+        <div class="section-header" style="text-align: left; margin-left: 0;">
+          <span class="eyebrow">Multi-Provider Hub (⌘4)</span>
+          <h2>13 Supported AI Providers</h2>
+          <p>Switch providers at any moment — even mid-conversation. Local CLI binaries are auto-detected across Homebrew, npm/nvm, pipx/uv, and <code>~/.local/bin</code>.</p>
+        </div>
+
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Type</th>
+                <th>Authentication &amp; Discovery</th>
+                <th>Notable Capabilities</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Claude Code CLI</strong> (<code>claude</code>)</td>
+                <td>Local CLI</td>
+                <td>Existing CLI login + <em>Authenticate in Terminal</em></td>
+                <td>Workspace-aware execution + shared recall injection</td>
+              </tr>
+              <tr>
+                <td><strong>Antigravity CLI</strong> (<code>agy</code>)</td>
+                <td>Local CLI</td>
+                <td>Existing CLI login</td>
+                <td>Live tool-step progress streaming &amp; elapsed timer</td>
+              </tr>
+              <tr>
+                <td><strong>Gemini CLI</strong> (<code>gemini</code>)</td>
+                <td>Local CLI</td>
+                <td>Google OAuth CLI session</td>
+                <td>Headless workspace trust support + full recall</td>
+              </tr>
+              <tr>
+                <td><strong>Ollama Local</strong></td>
+                <td>Local HTTP</td>
+                <td>Auto-discovers <code>127.0.0.1:11434/api/tags</code></td>
+                <td>100% offline streaming via native <code>/api/chat</code></td>
+              </tr>
+              <tr>
+                <td><strong>Codex / Copilot / OpenCode</strong></td>
+                <td>Local CLIs</td>
+                <td>Auto-detected binaries + terminal auth</td>
+                <td>Zero duplicate billing; shared Markdown vault</td>
+              </tr>
+              <tr>
+                <td><strong>Custom Local CLI</strong></td>
+                <td>Local CLI</td>
+                <td>Custom executable &amp; <code>{prompt}</code> args or stdin</td>
+                <td>Bring any terminal agent or wrapper script</td>
+              </tr>
+              <tr>
+                <td><strong>OpenAI / Anthropic / Gemini API</strong></td>
+                <td>Cloud API</td>
+                <td>macOS Keychain (env-var fallback)</td>
+                <td>Direct streaming SSE with per-model picker</td>
+              </tr>
+              <tr>
+                <td><strong>OpenRouter &amp; Custom OpenAI-Compatible</strong></td>
+                <td>Cloud / Local HTTP</td>
+                <td>macOS Keychain or local endpoint</td>
+                <td>Works with LM Studio, DeepSeek, Groq, xAI, vLLM</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Historical Migration & External Bridge -->
+    <section class="section" id="migration">
+      <div class="container">
+        <div class="split-2">
+          <div class="card">
+            <span class="eyebrow">Auto-Discovery &amp; Dedup (⇧⌘I)</span>
+            <h3>Migrate Years of Past AI History</h3>
+            <p style="margin-bottom: 14px;">Open <strong>Import &amp; Migrate</strong> (<kbd>⌘3</kbd>) or let launch auto-sync pull in new items automatically. Every discovered artifact gets a deterministic SHA-256 fingerprint so re-scans never create duplicates, and every byte runs through <code>SensitiveDataRedactor</code> before saving.</p>
+            <ul style="padding-left: 18px; margin: 0; color: var(--text-secondary); font-size: 0.9rem; line-height: 1.85;">
+              <li><strong>Local Agent Stores:</strong> Antigravity CLI transcripts, Claude Code, Gemini CLI, OpenCode (<code>opencode.db</code>), Ollama Desktop SQLite, GitHub Copilot CLI, Codex CLI, LM Studio, Aider.</li>
+              <li><strong>Project Context Rules:</strong> <code>CLAUDE.md</code>, <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>QODER.md</code>, <code>.cursorrules</code>, <code>.windsurfrules</code>, <code>.github/copilot-instructions.md</code>.</li>
+              <li><strong>Web Exports:</strong> Manual ChatGPT &amp; Claude.ai <code>conversations.json</code> bundles.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <span class="eyebrow">External CLI Bridge</span>
+            <h3>Share Your Vault with Terminal Agents</h3>
+            <p style="margin-bottom: 12px;">Use <strong>Memory → Export External CLI Bridge</strong> to generate a clean, redacted <code>~/KobeanEngramVault/ENGRAM_CONTEXT.md</code> snapshot so standalone terminal workflows can reference your curated Core Memory and active topics.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>Slash commands inside Chat Workspace</span>
+                <button class="copy-btn" type="button" data-copy="slash-cmds">Copy</button>
+              </div>
+              <pre id="slash-cmds">/remember Prefer Swift 6 strict concurrency across all targets
+/recall SyncPersistenceActor WAL checkpoint
+/distill</pre>
+            </div>
+            <p style="font-size: 0.86rem; color: var(--text-muted); margin-top: 10px;">
+              <code>/remember</code> and <code>/recall</code> execute locally using <strong>zero API tokens</strong>. <code>/distill</code> uses your active provider to consolidate daily logbooks into semantic <code>topics/*.md</code> notes.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Keyboard Shortcuts & Auto-Updater -->
+    <section class="section" id="shortcuts">
+      <div class="container">
+        <div class="split-2">
+          <div>
+            <span class="eyebrow">Keyboard-First macOS Ergonomics</span>
+            <h2 style="margin: 4px 0 18px;">Keyboard Shortcuts</h2>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Shortcut</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td><kbd>⌘N</kbd></td><td>Start a new AI session</td></tr>
+                  <tr><td><kbd>⌘1</kbd> – <kbd>⌘5</kbd></td><td>Switch Workspace · Logbook · Import · Providers · Settings</td></tr>
+                  <tr><td><kbd>⌘\</kbd></td><td>Toggle live Cognitive Recall Inspector</td></tr>
+                  <tr><td><kbd>⇧⌘D</kbd></td><td>Distill daily logbooks into semantic <code>topics/*.md</code></td></tr>
+                  <tr><td><kbd>⇧⌘I</kbd></td><td>Auto-discover &amp; import historical AI memory</td></tr>
+                  <tr><td><kbd>⇧⌘O</kbd></td><td>Open <code>~/KobeanEngramVault</code> in Finder</td></tr>
+                  <tr><td><kbd>⇧⌘R</kbd></td><td>Reload Markdown index &amp; BM25 weights</td></tr>
+                  <tr><td><kbd>⇧⌘U</kbd></td><td>Check GitHub Releases for updates</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="align-self: stretch;">
+            <span class="eyebrow">Automated Releases &amp; Self-Updater</span>
+            <h3>Zero-Friction Updates</h3>
+            <p style="margin-bottom: 14px;">KobeanEngram checks <code>kobenguyent/KobeanEngram</code> GitHub Releases on launch (or via <kbd>⇧⌘U</kbd>), downloads the release archive with live progress, and cryptographically verifies its SHA-256 checksum against <code>SHA256SUMS.txt</code>.</p>
+            <p style="margin-bottom: 18px;">Clicking <strong>Close App &amp; Install Update Now</strong> launches a detached updater helper that replaces <code>KobeanEngram.app</code>, clears Gatekeeper quarantine flags, and relaunches cleanly.</p>
+
+            <div class="code-block">
+              <div class="code-header">
+                <span>Maintainer release commands</span>
+                <button class="copy-btn" type="button" data-copy="release-cmds">Copy</button>
+              </div>
+              <pre id="release-cmds">make release-dry   # preview next SemVer from Conventional Commits
+make release       # run tests, tag vX.Y.Z, push to trigger Universal build</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand-link">
+        <img src="assets/app-icon.png" alt="KobeanEngram" width="28" height="28" style="width:28px;height:28px;" />
+        <span>KobeanEngram</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="guide.html">Setup Guide</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/kobenguyent/KobeanEngram/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+      <div class="footer-note">Plain-text local AI memory for macOS.</div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

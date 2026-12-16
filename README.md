@@ -1,89 +1,170 @@
-# KobeanEngram
+<p align="center">
+  <img src="docs/assets/app-icon.png" width="104" height="104" alt="KobeanEngram App Icon" />
+</p>
 
-> **A human-like persistent memory & plain-text Markdown logbook for every AI provider on your Mac.**
+<h1 align="center">KobeanEngram</h1>
 
-AI sessions normally suffer from amnesia the moment you start a new chat or switch between providers (Claude, Gemini, OpenAI, Ollama, Copilot CLI, OpenCode, etc.). **KobeanEngram** is a native SwiftUI macOS application (zero external dependencies, pure Apple SwiftPM) that acts as a shared cognitive brain across **every** AI provider configured on your machine.
+<p align="center">
+  <strong>One human-like Markdown brain for every AI on your Mac.</strong><br />
+  Switch freely between Claude, Gemini, Antigravity, Codex, Copilot, OpenCode, Ollama &amp; cloud APIs — without ever re-explaining your work.
+</p>
+
+<p align="center">
+  <a href="https://github.com/kobenguyent/KobeanEngram/releases/latest">
+    <img src="https://img.shields.io/github/v/release/kobenguyent/KobeanEngram?style=flat-square&color=3675F5&label=release" alt="Latest Release" />
+  </a>
+  <a href="https://kobenguyent.github.io/KobeanEngram/">
+    <img src="https://img.shields.io/badge/website-GitHub%20Pages-8A45EB?style=flat-square&logo=githubpages&logoColor=white" alt="Website & Docs" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-14.0%2B%20Universal-16171E?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
+  <img src="https://img.shields.io/badge/SwiftUI-Zero%20Dependencies-F05138?style=flat-square&logo=swift&logoColor=white" alt="Pure SwiftUI" />
+  <a href="https://github.com/kobenguyent/KobeanEngram/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/kobenguyent/KobeanEngram/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/kobenguyent/KobeanEngram?style=flat-square&color=29C285" alt="MIT License" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://kobenguyent.github.io/KobeanEngram/"><strong>Explore Website</strong></a> &nbsp;·&nbsp;
+  <a href="https://kobenguyent.github.io/KobeanEngram/architecture.html"><strong>Cognitive Architecture</strong></a> &nbsp;·&nbsp;
+  <a href="https://kobenguyent.github.io/KobeanEngram/guide.html"><strong>Setup Guide</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/kobenguyent/KobeanEngram/releases/latest"><strong>Download macOS App</strong></a>
+</p>
+
+<br />
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/workspace-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workspace-light.png" />
+    <img src="docs/screenshots/workspace-dark.png" alt="KobeanEngram AI Workspace with live Cognitive Recall Inspector" width="100%" />
+  </picture>
+  <sub><b>AI Workspace &amp; Live Recall Inspector</b> — Switch providers mid-session while watching BM25 + temporal decay recall, token budget usage, logbook writes, and secret redaction happen in real time. Automatically adapts to macOS Dark &amp; Light appearances.</sub>
+</p>
 
 ---
 
-## Research-Backed Three-Tier Cognitive Memory Architecture
+## Why KobeanEngram?
 
-Rather than hiding memories inside an opaque vector black box, KobeanEngram implements a **File-First Cognitive Memory Engine** stored as 100% human-readable, Git-friendly, Obsidian-compatible Markdown files in `~/KobeanEngramVault/`:
+| Pillar | What you get |
+| :--- | :--- |
+| **Shared Cross-Provider Brain** | Claude Code, Antigravity CLI, Gemini CLI, Codex, Copilot, OpenCode, local Ollama, and cloud APIs all read and write the **same** memory vault. |
+| **100% Plain Markdown Vault** | Zero vector black boxes. Everything lives in `~/KobeanEngramVault/` — human-readable, Git-versionable, and Obsidian-compatible. |
+| **Explainable Cognitive Recall** | Combines Okapi BM25, exponential temporal decay, typed importance boosts (`Rule:`, `Decision:`, `Fix:`), and 1-hop `[[wikilink]]` spreading with per-turn provenance. |
+| **Privacy-First Redaction Shield** | Automatically scrubs API keys, PEM private keys, JWTs, auth headers, DB passwords, credit cards, SSNs, emails, and custom blocked terms **before** anything touches disk. |
+| **Pure Native macOS Speed** | Built in Swift 5.9+ &amp; SwiftUI with **zero third-party dependencies** — instant launch, Keychain-backed secrets, and in-app SHA-256 verified self-updates. |
+
+---
+
+## Product Tour
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/vault-explorer-dark.png" alt="Memory Logbook and Markdown Vault Explorer" width="100%" />
+      <p><b>Memory Logbook &amp; Vault Explorer (<code>⌘2</code>)</b><br /><sub>Browse, search, simulate recall, and edit <code>MEMORY.md</code>, daily logbooks, semantic topics, and transcripts with live Markdown preview and <code>[[wikilink]]</code> pills.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/import-migration-dark.png" alt="Auto-Discover and Import Past AI History" width="100%" />
+      <p><b>Auto-Discover &amp; Migrate History (<code>⌘3</code>)</b><br /><sub>Scans Claude Code, Antigravity, Gemini CLI, OpenCode, Copilot, Ollama Desktop, ChatGPT/Claude exports &amp; repo rules with SHA-256 deduplication and secret scrubbing.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/providers-dark.png" alt="Multi-Provider Hub for Local CLIs, Ollama, and Cloud APIs" width="100%" />
+      <p><b>13 AI Providers Unified (<code>⌘4</code>)</b><br /><sub>Auto-detects installed local CLIs and pulled Ollama models alongside Keychain-secured OpenAI, Anthropic, Gemini, OpenRouter, and OpenAI-compatible APIs.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/settings-brain-dark.png" alt="Privacy Shield and Cognitive Recall Settings" width="100%" />
+      <p><b>Privacy Shield &amp; Brain Tuning (<code>⌘5</code>)</b><br /><sub>Configure vault location, live redaction sandbox, token budget, episodic/semantic half-lives, associative spreading, and one-click GitHub updates.</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><b>Preview Native macOS Light Appearance</b></summary>
+  <br />
+  <img src="docs/screenshots/workspace-light.png" alt="KobeanEngram Light Appearance" width="100%" />
+</details>
+
+---
+
+## How Three-Tier Cognitive Memory Works
 
 ```text
 ~/KobeanEngramVault/
-├── MEMORY.md                   # Tier 1: Curated Core Memory (pinned standing rules & topic index)
-├── USER.md                     # Tier 1: Developer profile & preferences
-├── logbook/
-│   └── YYYY-MM-DD.md           # Tier 2: Episodic Memory (chronological logbook auto-written every turn)
-├── topics/
-│   └── <topic>.md              # Tier 3: Semantic Knowledge Base (distilled durable facts & decisions)
-├── sessions/
-│   └── YYYY-MM-DD-HHmm-<id>.md # Full readable Markdown transcripts
-└── ENGRAM_CONTEXT.md           # Exportable bridge snapshot for external terminal AI CLIs
+├── MEMORY.md                   # Tier 1 · Pinned standing rules & topic index (never decays)
+├── USER.md                     # Tier 1 · Developer profile & communication preferences
+├── logbook/YYYY-MM-DD.md       # Tier 2 · Episodic memory auto-recorded every turn (14d half-life)
+├── topics/<topic>.md           # Tier 3 · Distilled semantic knowledge & decisions (90d half-life)
+├── sessions/<timestamp>-<id>.md# Full searchable Markdown session transcripts
+└── ENGRAM_CONTEXT.md           # Exportable snapshot for external terminal AI CLIs
 ```
 
-### How Human-Like Recall Works on Every Prompt
-1. **Core Orientation:** Always injects compact `MEMORY.md` + `USER.md` within a strict token cap.
-2. **Working Continuity:** Loads the tail of today's + yesterday's episodic logbook (`logbook/YYYY-MM-DD.md`).
-3. **Cue-Triggered Hybrid Recall (BM25 + Exponential Temporal Decay + Importance):**
-   - Developer-aware tokenizer splits `camelCase`, `snake_case`, `kebab-case`, file paths, `#tags`, and `[[wikilinks]]`.
-   - Okapi BM25 scores multi-field matches (weighting titles, section headings, tags, and wikilinks higher than raw prose).
-   - Exponential temporal decay favors recent decisions over stale history ($\text{Recency} = e^{-\frac{\ln 2}{H} \Delta t}$), while `pinned: true` core notes never decay.
-   - Typed prefixes (`Rule:`, `Preference:`, `Decision:`, `Fix:`, `Fact:`, `Todo:`) boost durable signals over transient chatter.
-4. **1-Hop Associative Spread Activation:** Top recalled memories activate linked `[[topic]]` notes and strongly shared `#tags`.
-5. **Sleep / Distill Consolidation:** One-click **Distill** (or `/distill`) uses your active AI provider to consolidate raw daily logbooks into clean semantic `topics/*.md` notes and `MEMORY.md` rules.
-6. **Automatic Sensitive Data Redaction (Privacy First):** Before ANY text is persisted to `MEMORY.md`, `logbook/*.md`, `topics/*.md`, `sessions/*.md`, `ENGRAM_CONTEXT.md`, or `sessions.json`, `SensitiveDataRedactor` strips API keys (OpenAI, Anthropic, Google/Gemini, OpenRouter, AWS, GitHub, GitLab, Slack, Stripe, Hugging Face, npm, PyPI), PEM private keys, JWTs, HTTP `Authorization` headers, embedded DB/URL passwords, `.env`/JSON/YAML/CLI secrets, Luhn-verified credit cards, SSNs, email addresses, phone numbers, and custom blocked terms.
-7. **Full Explainability:** Every turn displays a **Recalled N Engrams** pill, a **Redacted N** privacy shield badge when sensitive data was scrubbed, and an interactive **Recall Inspector** showing BM25 score, temporal recency decay, token budget usage, and exact Markdown provenance.
+On every prompt, KobeanEngram assembles a strict **token-budgeted** (default `2,400` tokens) context block in five steps:
+
+1. **Core Orientation** — Injects compact `MEMORY.md` + `USER.md` (capped at 30% of budget).
+2. **Working Continuity** — Loads today's + yesterday's episodic logbook tail (capped at 20%).
+3. **Hybrid Cue Recall** — Ranks chunks with developer-aware Okapi BM25 (`camelCase`, `snake_case`, paths, `#tags`) blended with exponential recency decay $e^{-\frac{\ln 2}{H}\Delta t}$, typed importance boosts (`Rule:`, `Decision:`, `Fix:`, `Preference:`), and `1.25×` active-project boost.
+4. **1-Hop Associative Spread** — Activates linked `[[wikilink]]` notes and strongly shared `#tags` from the top 3 hits.
+5. **Sleep / Distill Consolidation** — Run `/distill` (or `⇧⌘D`) to compress raw daily logbooks into clean `topics/*.md` notes.
+
+> Dive deeper and experiment with the live interactive decay calculator on the [**Cognitive Architecture page →**](https://kobenguyent.github.io/KobeanEngram/architecture.html)
 
 ---
 
-## Multi-Provider Support (All Local CLIs + Cloud APIs)
+## Providers & Historical Sources
 
-Switch providers mid-conversation or across sessions — they all read and write the exact same Markdown logbook:
-
-- **Local Authenticated CLI Auto-Discovery:** `gemini`, `claude`, `codex`, `copilot`, `opencode`, and any custom local CLI (with working-directory attachment and one-click *Authenticate in Terminal*).
-- **Local Ollama:** Auto-discovers locally pulled models from `http://127.0.0.1:11434/api/tags` and streams natively via `/api/chat`.
-- **Cloud & Custom APIs (macOS Keychain Auth + Env Var Fallback):** OpenAI, Anthropic Claude, Google Gemini API, OpenRouter, and Custom OpenAI-Compatible endpoints (LM Studio, DeepSeek, Groq, xAI, vLLM).
-
-- **External AI Migration & Auto-Discovery (`⇧⌘I`):** Automatically locates, previews, redacts, and imports pre-existing memories, context files (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `QODER.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`), and historical chat sessions from **Gemini CLI**, **Antigravity CLI**, **GitHub Copilot CLI**, **OpenCode (`opencode.db`)**, **Claude Code**, **Codex CLI**, **LM Studio**, **Aider**, and manual **ChatGPT / Claude.ai `conversations.json`** exports — with SHA-256 fingerprint deduplication so re-scans never duplicate imports!
-
-### Built-in Slash Commands
-- `/remember <fact>` — Immediately pins a standing rule or fact into `MEMORY.md` (zero API tokens).
-- `/recall <query>` — Previews ranked BM25 + temporal decay recall hits from your vault.
-- `/distill` — Consolidates recent daily logbooks into `topics/*.md`.
+| Category | Supported Integrations |
+| :--- | :--- |
+| **Local Authenticated CLIs** | Claude Code (`claude`), Antigravity CLI (`agy`, with live tool-step streaming), Gemini CLI (`gemini`), OpenAI Codex (`codex`), GitHub Copilot (`copilot`), OpenCode (`opencode`), Custom CLI |
+| **Local & Cloud APIs** | Local Ollama (`/api/tags` auto-discovery + `/api/chat` streaming), OpenAI, Anthropic Claude, Google Gemini API, OpenRouter, Custom OpenAI-Compatible (LM Studio, DeepSeek, Groq, xAI, vLLM) |
+| **Historical Auto-Import (`⇧⌘I`)** | Claude Code, Antigravity CLI, Gemini CLI, OpenCode (`opencode.db`), GitHub Copilot CLI, Codex CLI, Ollama Desktop DB, LM Studio, Aider, Workspace Rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `QODER.md`, `.cursorrules`, `.windsurfrules`, `copilot-instructions.md`), ChatGPT &amp; Claude.ai `conversations.json` |
 
 ---
 
-## Installing Locally on MacBook Pro (No Apple Developer Account Required!)
+## Install & Run (macOS 14+)
 
+### Option 1 — Download Pre-Built Universal App
+Grab the latest signed `.dmg` or `.zip` (`arm64` + `x86_64`) from [**GitHub Releases**](https://github.com/kobenguyent/KobeanEngram/releases/latest), drag `KobeanEngram.app` to **Applications**, and use built-in **Check for Updates… (`⇧⌘U`)** thereafter.
+
+### Option 2 — Build & Install Locally from Source (No Apple Developer Account Needed)
 ```bash
-# 1. Build release binary, assemble KobeanEngram.app, ad-hoc sign, strip quarantine, install to /Applications & launch
-make install
+git clone https://github.com/kobenguyent/KobeanEngram.git
+cd KobeanEngram
 
-# Optional: create a local self-signed cert once so macOS Keychain & folder permissions persist across rebuilds
+# Optional: create a local self-signed cert once so Keychain & folder permissions persist across rebuilds
 make cert
+
+# Build release binary, assemble KobeanEngram.app, sign, install to /Applications & launch
 make install
 ```
 
-You can also run directly during development:
+Development commands:
 ```bash
-make test
-make run
+make test   # Run full SwiftPM unit test suite in parallel
+make run    # Launch debug build directly
 ```
 
 ---
 
-## Automatic Releases & In-App Self-Updating
+## Slash Commands & Shortcuts
 
-### GitHub Actions Workflows
-- **[.github/workflows/ci.yml](.github/workflows/ci.yml):** Runs `swift test --parallel`, builds release binary, and verifies `.app` / `.zip` / `.dmg` / `SHA256SUMS.txt` packaging on every push and PR.
-- **[.github/workflows/release.yml](.github/workflows/release.yml):**
-  - **Fully Automatic on Push to `main`:** Computes the next SemVer from Conventional Commits (`feat:` → minor, `fix:` → patch, `!:` / `BREAKING CHANGE:` → major; skips docs-only or `[skip release]` commits), builds Universal binaries (`arm64` + `x86_64`), packages `.dmg`, `.zip`, and `SHA256SUMS.txt`, tags `vX.Y.Z`, and publishes the GitHub Release!
-  - **One-Command Local Release:** Run `make release-dry` to preview or `make release` to test, tag, and push.
-  - **Manual Dispatch:** Trigger from GitHub Actions UI with custom bump, explicit tag, or prerelease flag.
+| Command / Shortcut | Action |
+| :--- | :--- |
+| `/remember <fact>` | Pin a standing rule or decision directly into `MEMORY.md` (zero API tokens) |
+| `/recall <query>` | Preview ranked BM25 + temporal decay hits without calling an LLM |
+| `/distill` / `⇧⌘D` | Consolidate recent daily logbooks into distilled `topics/*.md` notes |
+| `⌘1` – `⌘5` | Switch between Workspace, Logbook, Import, Providers, and Settings |
+| `⌘\` · `⌘N` · `⇧⌘I` · `⇧⌘U` | Toggle Recall Inspector · New Session · Import History · Check for Updates |
 
-### In-App Auto-Updater
-1. Checks GitHub Releases (`kobenguyent/KobeanEngram`) automatically on launch or via **KobeanEngram → Check for Updates…** (`⇧⌘U`).
-2. Downloads the release `.zip` (or `.dmg` fallback) with live progress and cryptographically verifies SHA-256 against `SHA256SUMS.txt`.
-3. Clicking **Close App & Install Update Now** spawns a detached updater helper, quits the running app cleanly, extracts and replaces `KobeanEngram.app` (stripping Gatekeeper quarantine flags), and relaunches the new version automatically!
+---
+
+<p align="center">
+  <a href="https://kobenguyent.github.io/KobeanEngram/">Website &amp; Interactive Docs</a> &nbsp;·&nbsp;
+  <a href="https://kobenguyent.github.io/KobeanEngram/architecture.html">Cognitive Architecture</a> &nbsp;·&nbsp;
+  <a href="https://kobenguyent.github.io/KobeanEngram/guide.html">Setup Guide</a> &nbsp;·&nbsp;
+  <a href="LICENSE">MIT License</a>
+</p>
