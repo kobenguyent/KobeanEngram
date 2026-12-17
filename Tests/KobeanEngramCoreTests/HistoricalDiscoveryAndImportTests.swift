@@ -313,4 +313,73 @@ struct HistoricalDiscoveryAndImportTests {
             #expect(!text.contains(fakeSecret))
         }
     }
+
+    @Test("Launch sync skips macOS TCC-protected folders (Desktop/Documents/Downloads) while manual discovery includes them")
+    func launchSyncSkipsTCCProtectedFolders() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("KobeanEngramTCCHome-\(UUID().uuidString)", isDirectory: true)
+        let vaultDir = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("KobeanEngramTCCVault-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: fakeHome)
+            try? FileManager.default.removeItem(at: vaultDir)
+        }
+
+        // TCC-protected folder items
+        let desktopProject = fakeHome.appendingPathComponent("Desktop/projects/SecretApp/CLAUDE.md")
+        let documentsProject = fakeHome.appendingPathComponent("Documents/WorkRepo/GEMINI.md")
+        let downloadsDir = fakeHome.appendingPathComponent("Downloads")
+        try write("# Desktop App Rule\n- Do not prompt on launch.", to: desktopProject)
+        try write("# Documents App Rule\n- Do not prompt on launch.", to: documentsProject)
+
+        // Non-TCC folder items (dot-dirs + ~/Projects)
+        let geminiGlobal = fakeHome.appendingPathComponent(".gemini/GEMINI.md")
+        let safeProject = fakeHome.appendingPathComponent("Projects/SafeApp/AGENTS.md")
+        try write("# Global Gemini\n- Safe non-TCC folder.", to: geminiGlobal)
+        try write("# SafeApp Rules\n- Safe non-TCC workspace.", to: safeProject)
+
+        // Verify TCC path classification helper
+        #expect(HistoricalMemoryDiscoveryService.isTCCProtectedFolder(desktopProject, homeURL: fakeHome))
+        #expect(HistoricalMemoryDiscoveryService.isTCCProtectedFolder(documentsProject, homeURL: fakeHome))
+        #expect(HistoricalMemoryDiscoveryService.isTCCProtectedFolder(downloadsDir, homeURL: fakeHome))
+        #expect(!HistoricalMemoryDiscoveryService.isTCCProtectedFolder(geminiGlobal, homeURL: fakeHome))
+        #expect(!HistoricalMemoryDiscoveryService.isTCCProtectedFolder(safeProject, homeURL: fakeHome))
+
+        let discovery = HistoricalMemoryDiscoveryService()
+        let store = MarkdownVaultStore(rootURL: vaultDir)
+        let importer = HistoricalMemoryImporter()
+        var receipts: [String: ImportedArtifactReceipt] = [:]
+
+        func normalize(_ path: String) -> String {
+            path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
+        }
+
+        // Automatic launch sync (default includeTCCProtectedFolders: false) skips Desktop & Documents
+        let launchResult = importer.syncNewItemsOnLaunch(
+            discoveryService: discovery,
+            homeURL: fakeHome,
+            additionalWorkspaceRoots: [fakeHome.appendingPathComponent("Documents/WorkRepo")],
+            into: store,
+            existingReceipts: &receipts
+        )
+        let launchPaths = Set(launchResult.discovered.map { normalize($0.sourcePath) })
+        #expect(!launchPaths.contains(normalize(desktopProject.path)))
+        #expect(!launchPaths.contains(normalize(documentsProject.path)))
+        #expect(launchPaths.contains(normalize(geminiGlobal.path)))
+        #expect(launchPaths.contains(normalize(safeProject.path)))
+        #expect(launchResult.summary.importedCount == 2)
+
+        // Manual auto-discovery (includeTCCProtectedFolders: true) still discovers Desktop/projects
+        let manualFound = discovery.discoverAll(
+            homeURL: fakeHome,
+            additionalWorkspaceRoots: [fakeHome.appendingPathComponent("Documents/WorkRepo")],
+            excludeVaultPath: vaultDir.path,
+            includeTCCProtectedFolders: true
+        )
+        let manualPaths = Set(manualFound.map { normalize($0.sourcePath) })
+        #expect(manualPaths.contains(normalize(desktopProject.path)))
+        #expect(manualPaths.contains(normalize(documentsProject.path)))
+    }
 }

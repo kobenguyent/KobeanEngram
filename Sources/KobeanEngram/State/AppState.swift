@@ -373,10 +373,12 @@ public final class AppState: ObservableObject {
             }
         }
 
+        let includeProtectedFolders = !isLaunchSync
         let (discovered, summary, updatedReceipts) = await Task.detached(priority: .utility) { () -> ([DiscoveredMemoryArtifact], HistoricalImportSummary, [String: ImportedArtifactReceipt]) in
             var receipts = existingSnapshot
             let result = importer.syncNewItemsOnLaunch(
                 discoveryService: discovery,
+                includeTCCProtectedFolders: includeProtectedFolders,
                 into: store,
                 existingReceipts: &receipts,
                 redactionPolicy: policy,

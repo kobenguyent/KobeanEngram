@@ -35,12 +35,15 @@ public final class HistoricalMemoryImporter: @unchecked Sendable {
         discovered.filter { existingReceipts[$0.id] == nil }
     }
 
-    /// Convenience helper for "Auto-import new items on launch": discovers all local sources,
-    /// selects ONLY unseen items not yet in `existingReceipts`, redacts & imports them idempotently.
+    /// Convenience helper for "Auto-import new items on launch": discovers local AI sources
+    /// (skipping macOS TCC-protected folders like ~/Desktop by default so startup never triggers
+    /// repeated folder permission dialogs), selects ONLY unseen items not yet in `existingReceipts`,
+    /// redacts & imports them idempotently.
     public func syncNewItemsOnLaunch(
         discoveryService: HistoricalMemoryDiscoveryService = HistoricalMemoryDiscoveryService(),
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
         additionalWorkspaceRoots: [URL] = [],
+        includeTCCProtectedFolders: Bool = false,
         into store: MarkdownVaultStore,
         existingReceipts: inout [String: ImportedArtifactReceipt],
         redactionPolicy: RedactionPolicy = RedactionPolicy(),
@@ -50,7 +53,8 @@ public final class HistoricalMemoryImporter: @unchecked Sendable {
         let allDiscovered = discoveryService.discoverAll(
             homeURL: homeURL,
             additionalWorkspaceRoots: additionalWorkspaceRoots,
-            excludeVaultPath: store.rootURL.path
+            excludeVaultPath: store.rootURL.path,
+            includeTCCProtectedFolders: includeTCCProtectedFolders
         )
         let newItems = filterNewArtifacts(from: allDiscovered, existingReceipts: existingReceipts)
         guard !newItems.isEmpty else {

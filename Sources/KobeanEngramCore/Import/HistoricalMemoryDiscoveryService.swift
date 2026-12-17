@@ -21,18 +21,48 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
 
     public init() {}
 
-    public func defaultWorkspaceScanRoots(
+    /// Returns true if `url` resides inside a macOS TCC-protected user folder
+    /// (`~/Desktop`, `~/Documents`, or `~/Downloads`), which triggers a macOS permission dialog
+    /// on first access (and repeatedly on ad-hoc signed builds).
+    public static func isTCCProtectedFolder(
+        _ url: URL,
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let stdPath = url.standardizedFileURL.path.lowercased()
+        let homePath = homeURL.standardizedFileURL.path.lowercased()
+        let protectedRelatives = ["desktop", "documents", "downloads"]
+        for rel in protectedRelatives {
+            let prefix = homePath.hasSuffix("/") ? "\(homePath)\(rel)" : "\(homePath)/\(rel)"
+            if stdPath == prefix || stdPath.hasPrefix(prefix + "/") {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func defaultWorkspaceScanRoots(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        includeTCCProtectedFolders: Bool = true
     ) -> [URL] {
-        let candidates = [
-            "Desktop/projects",
-            "Desktop/Projects",
-            "Projects",
-            "Developer",
-            "Code",
-            "Workspace",
-            "repos"
-        ]
+        // Check includeTCCProtectedFolders BEFORE calling FileManager.fileExists so macOS
+        // never receives a stat() inside ~/Desktop during silent background launch syncs.
+        let candidates = includeTCCProtectedFolders
+            ? [
+                "Desktop/projects",
+                "Desktop/Projects",
+                "Projects",
+                "Developer",
+                "Code",
+                "Workspace",
+                "repos"
+            ]
+            : [
+                "Projects",
+                "Developer",
+                "Code",
+                "Workspace",
+                "repos"
+            ]
         var seen = Set<String>()
         var roots: [URL] = []
         let fm = FileManager.default
@@ -54,7 +84,8 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
     public func discoverAll(
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
         additionalWorkspaceRoots: [URL] = [],
-        excludeVaultPath: String? = nil
+        excludeVaultPath: String? = nil,
+        includeTCCProtectedFolders: Bool = true
     ) -> [DiscoveredMemoryArtifact] {
         var found: [DiscoveredMemoryArtifact] = []
 
@@ -68,9 +99,15 @@ public struct HistoricalMemoryDiscoveryService: Sendable {
         found.append(contentsOf: discoverOllamaDesktop(homeURL: homeURL))
         found.append(contentsOf: discoverAider(homeURL: homeURL))
 
-        var scanRoots = defaultWorkspaceScanRoots(homeURL: homeURL)
+        var scanRoots = defaultWorkspaceScanRoots(
+            homeURL: homeURL,
+            includeTCCProtectedFolders: includeTCCProtectedFolders
+        )
         for extra in additionalWorkspaceRoots {
             let std = extra.standardizedFileURL
+            if !includeTCCProtectedFolders && Self.isTCCProtectedFolder(std, homeURL: homeURL) {
+                continue
+            }
             if !scanRoots.contains(where: { $0.path.lowercased() == std.path.lowercased() }) {
                 scanRoots.append(std)
             }
