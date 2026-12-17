@@ -3,12 +3,49 @@ import Foundation
 /// Runs locally authenticated AI CLI providers (`gemini`, `claude`, `codex`, `copilot`, `opencode`, or custom CLI)
 /// right from KobeanEngram, streaming stdout into the chat UI while injecting the recalled Markdown logbook context.
 public struct LocalCLIProviderClient: Sendable {
-    public init() {}
+    public let antigravityPool: AntigravitySessionPool
+
+    public init(antigravityPool: AntigravitySessionPool = AntigravitySessionPool()) {
+        self.antigravityPool = antigravityPool
+    }
 
     public enum AntigravityStreamEvent: Equatable, Sendable {
+        case conversationID(String)
         case status(String)
         case textDelta(String)
         case finalResponse(String)
+        case turnError(String)
+    }
+
+    public struct AntigravityParsedLine: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case initEvent(conversationID: String?)
+            case stepUpdate(conversationID: String?)
+            case result(
+                conversationID: String?,
+                status: String,
+                response: String?,
+                error: String?,
+                durationSeconds: Double?
+            )
+            case other
+        }
+
+        public let kind: Kind
+        public let events: [AntigravityStreamEvent]
+
+        public init(kind: Kind, events: [AntigravityStreamEvent]) {
+            self.kind = kind
+            self.events = events
+        }
+    }
+
+    private struct AntigravityUserInputMessage: Encodable {
+        struct MessageBody: Encodable {
+            let content: String
+        }
+        let event = "user"
+        let message: MessageBody
     }
 
     public struct CLIInvocation: Equatable, Sendable {
@@ -38,10 +75,13 @@ public struct LocalCLIProviderClient: Sendable {
         provider: AIProviderConfig,
         executablePath: String,
         combinedPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        conversationID: String? = nil
     ) -> CLIInvocation {
         let model = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasExplicitModel = !model.isEmpty && model.lowercased() != "default"
+        let trimmedCID = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validCID = (trimmedCID?.isEmpty == false) ? trimmedCID : nil
 
         switch provider.kind {
         case .geminiCLI:
@@ -65,6 +105,9 @@ public struct LocalCLIProviderClient: Sendable {
             var args: [String] = ["--output-format", "stream-json", "--disable-slash-commands"]
             if hasExplicitModel {
                 args.append(contentsOf: ["--model", model])
+            }
+            if let validCID {
+                args.append(contentsOf: ["--conversation", validCID])
             }
             args.append(contentsOf: ["-p", combinedPrompt])
             return CLIInvocation(
@@ -121,10 +164,53 @@ public struct LocalCLIProviderClient: Sendable {
         }
     }
 
+    /// Builds CLI arguments for a long-lived bidirectional `agy --input-format stream-json --output-format stream-json` worker.
+    public static func buildAntigravityPersistentArguments(
+        provider: AIProviderConfig,
+        conversationID: String? = nil
+    ) -> [String] {
+        var args: [String] = [
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--disable-slash-commands"
+        ]
+        let model = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !model.isEmpty && model.lowercased() != "default" {
+            args.append(contentsOf: ["--model", model])
+        }
+        if let cid = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            args.append(contentsOf: ["--conversation", cid])
+        }
+        return args
+    }
+
+    /// Encodes one NDJSON user turn line for `agy --input-format stream-json`.
+    public static func encodeAntigravityUserTurnLine(_ content: String) -> Data? {
+        let encoder = JSONEncoder()
+        guard var data = try? encoder.encode(AntigravityUserInputMessage(message: .init(content: content))) else {
+            return nil
+        }
+        data.append(0x0A)
+        return data
+    }
+
+    public func closeSession(_ sessionID: UUID) async {
+        await antigravityPool.closeSession(sessionID)
+    }
+
+    public func shutdownAll() async {
+        await antigravityPool.shutdownAll()
+    }
+
+    public func shutdownAllSync() {
+        antigravityPool.shutdownAllSync()
+    }
+
     public func stream(
         request: ProviderTurnRequest,
         onStatus: (@Sendable (String) -> Void)? = nil,
-        onDelta: @escaping @Sendable (String) -> Void
+        onDelta: @escaping @Sendable (String) -> Void,
+        onConversationID: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         guard let exe = LocalProviderDetector.findExecutable(
             named: request.provider.kind.defaultExecutableName ?? "",
@@ -134,11 +220,31 @@ public struct LocalCLIProviderClient: Sendable {
         }
 
         let combinedPrompt = Self.composePromptWithMemoryAndHistory(request: request)
+
+        // Chat sessions using Antigravity CLI run through a persistent bidirectional stream-json worker pool
+        // with `--conversation <id>` persistence across restarts, model/cwd switches, and idle reaping.
+        // Ephemeral calls (sessionID == nil, e.g. memory distillation) remain one-shot and stateless.
+        if request.provider.kind == .antigravityCLI, let sessionID = request.sessionID {
+            return try await antigravityPool.runTurn(
+                sessionID: sessionID,
+                provider: request.provider,
+                executablePath: exe,
+                workingDirectory: request.workingDirectory,
+                savedConversationID: request.externalConversationID,
+                bootstrapPrompt: combinedPrompt,
+                continuationPrompt: request.continuationUserPrompt,
+                onStatus: onStatus,
+                onDelta: onDelta,
+                onConversationID: onConversationID
+            )
+        }
+
         let invocation = Self.buildInvocation(
             provider: request.provider,
             executablePath: exe,
             combinedPrompt: combinedPrompt,
-            userPrompt: request.userPrompt
+            userPrompt: request.userPrompt,
+            conversationID: request.externalConversationID
         )
 
         onStatus?("Launching \(request.provider.name)…")
@@ -148,11 +254,77 @@ public struct LocalCLIProviderClient: Sendable {
                 invocation: invocation,
                 workingDirectory: request.workingDirectory,
                 onStatus: onStatus,
-                onDelta: onDelta
+                onDelta: onDelta,
+                onConversationID: onConversationID
             )
         } onCancel: {
             // Cancellation terminates inside runStreamingProcess via Task cancellation check
         }
+    }
+
+    /// Composes a minimal continuation prompt for an already-established Antigravity CLI conversation.
+    /// Avoids re-sending standing core memory or history Antigravity already holds natively, while bridging:
+    /// 1. Intervening turns from other providers (or local `/remember` / `/recall` commands) since Antigravity's last reply
+    /// 2. Newly cue-triggered vault engrams not previously injected during earlier Antigravity turns in this session
+    public static func composeAntigravityContinuationPrompt(
+        userPrompt: String,
+        priorHistory: [ChatMessage],
+        lastSyncedMessageID: UUID?,
+        recallHits: [RecallHit],
+        sessionTranscriptPath: String? = nil,
+        previouslyRecalledPaths: Set<String> = []
+    ) -> String {
+        var sections: [String] = []
+
+        if let lastSyncedMessageID,
+           let syncIdx = priorHistory.lastIndex(where: { $0.id == lastSyncedMessageID }) {
+            let intervening = priorHistory[(syncIdx + 1)...]
+                .filter { $0.role == .user || $0.role == .assistant }
+                .suffix(8)
+            if !intervening.isEmpty {
+                var conv = ["=== INTERVENING SESSION MESSAGES (OTHER PROVIDERS) ==="]
+                for msg in intervening {
+                    let speaker = msg.role == .user ? "User" : (msg.providerName ?? "Assistant")
+                    conv.append("\(speaker): \(msg.content)")
+                }
+                conv.append("=== END INTERVENING SESSION MESSAGES ===")
+                sections.append(conv.joined(separator: "\n"))
+            }
+        }
+
+        let normalizedTranscript = sessionTranscriptPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seenHitPaths: Set<String> = []
+        let newHits = recallHits.filter { hit in
+            let rel = hit.chunk.relativePath
+            if let normalizedTranscript, !normalizedTranscript.isEmpty, rel == normalizedTranscript {
+                return false
+            }
+            if previouslyRecalledPaths.contains(rel) {
+                return false
+            }
+            return seenHitPaths.insert(rel).inserted
+        }.prefix(3)
+
+        if !newHits.isEmpty {
+            var lines = ["=== NEWLY RECALLED VAULT ENGRAMS (CUE-TRIGGERED) ==="]
+            for hit in newHits {
+                let day = MarkdownVaultStore.dayFormatter.string(from: hit.chunk.timestamp)
+                let via = hit.viaAssociation ? " [associated]" : ""
+                let heading = hit.chunk.sectionHeading.isEmpty ? "" : " › \(hit.chunk.sectionHeading)"
+                lines.append("### [\(hit.chunk.relativePath)\(heading)] (\(day)\(via))")
+                lines.append(hit.chunk.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                lines.append("")
+            }
+            lines.append("=== END NEWLY RECALLED VAULT ENGRAMS ===")
+            sections.append(lines.joined(separator: "\n"))
+        }
+
+        if sections.isEmpty {
+            return userPrompt
+        }
+
+        sections.append("User Request:\n\(userPrompt)")
+        return sections.joined(separator: "\n\n")
     }
 
     public static func composePromptWithMemoryAndHistory(request: ProviderTurnRequest) -> String {
@@ -185,7 +357,8 @@ public struct LocalCLIProviderClient: Sendable {
         invocation: CLIInvocation,
         workingDirectory: String,
         onStatus: (@Sendable (String) -> Void)?,
-        onDelta: @escaping @Sendable (String) -> Void
+        onDelta: @escaping @Sendable (String) -> Void,
+        onConversationID: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: invocation.executablePath)
@@ -219,6 +392,8 @@ public struct LocalCLIProviderClient: Sendable {
             private var lineBuffer = ""
             private var parsedStreamText = ""
             private var finalResultFallback: String?
+            private var streamError: String?
+            private var notifiedConversationID: String?
 
             func appendRawStdout(_ data: Data) {
                 lock.lock()
@@ -259,6 +434,20 @@ public struct LocalCLIProviderClient: Sendable {
                 lock.unlock()
             }
 
+            func setStreamError(_ message: String) {
+                lock.lock()
+                streamError = message
+                lock.unlock()
+            }
+
+            func shouldNotifyConversationID(_ cid: String) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !cid.isEmpty, cid != notifiedConversationID else { return false }
+                notifiedConversationID = cid
+                return true
+            }
+
             func appendStderr(_ data: Data) {
                 lock.lock()
                 stderrData.append(data)
@@ -268,7 +457,10 @@ public struct LocalCLIProviderClient: Sendable {
             func snapshot(usesStreamJSON: Bool) -> (stdout: String, stderr: String) {
                 lock.lock()
                 defer { lock.unlock() }
-                let errStr = String(data: stderrData, encoding: .utf8) ?? ""
+                let rawErr = String(data: stderrData, encoding: .utf8) ?? ""
+                let errStr = rawErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (streamError ?? "")
+                    : rawErr
                 if usesStreamJSON {
                     let streamed = parsedStreamText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !streamed.isEmpty {
@@ -277,6 +469,9 @@ public struct LocalCLIProviderClient: Sendable {
                     if let fallback = finalResultFallback?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !fallback.isEmpty {
                         return (fallback, errStr)
+                    }
+                    if streamError != nil {
+                        return ("", errStr)
                     }
                 }
                 return (String(data: stdoutData, encoding: .utf8) ?? "", errStr)
@@ -290,6 +485,10 @@ public struct LocalCLIProviderClient: Sendable {
             let events = Self.parseAntigravityStreamJSONLine(line)
             for event in events {
                 switch event {
+                case .conversationID(let cid):
+                    if accumulator.shouldNotifyConversationID(cid) {
+                        onConversationID?(cid)
+                    }
                 case .status(let msg):
                     onStatus?(msg)
                 case .textDelta(let delta):
@@ -297,13 +496,18 @@ public struct LocalCLIProviderClient: Sendable {
                     onDelta(delta)
                 case .finalResponse(let resp):
                     accumulator.setFinalResultFallback(resp)
+                case .turnError(let message):
+                    accumulator.setStreamError(message)
                 }
             }
         }
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
             accumulator.appendRawStdout(chunk)
             guard let text = String(data: chunk, encoding: .utf8), !text.isEmpty else { return }
 
@@ -321,7 +525,10 @@ public struct LocalCLIProviderClient: Sendable {
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
             accumulator.appendStderr(chunk)
         }
 
@@ -393,20 +600,41 @@ public struct LocalCLIProviderClient: Sendable {
 
     /// Parses one NDJSON line emitted by `agy --output-format stream-json`.
     public static func parseAntigravityStreamJSONLine(_ rawLine: String) -> [AntigravityStreamEvent] {
+        parseAntigravityRawLine(rawLine).events
+    }
+
+    /// Parses one NDJSON line emitted by `agy --output-format stream-json`, preserving both the structured
+    /// event kind (for persistent session workers) and UI-facing stream events.
+    public static func parseAntigravityRawLine(_ rawLine: String) -> AntigravityParsedLine {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{"),
               let data = trimmed.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let event = obj["event"] as? String else {
-            return []
+            return AntigravityParsedLine(kind: .other, events: [])
+        }
+
+        func extractConversationID(from nested: [String: Any]?) -> String? {
+            let raw = (nested?["conversation_id"] as? String) ?? (obj["conversation_id"] as? String)
+            let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cleaned?.isEmpty == false) ? cleaned : nil
         }
 
         switch event {
         case "init":
-            return [.status("Connected to Antigravity agent…")]
+            let cid = extractConversationID(from: obj["init"] as? [String: Any])
+            var out: [AntigravityStreamEvent] = []
+            if let cid {
+                out.append(.conversationID(cid))
+            }
+            out.append(.status("Connected to Antigravity agent…"))
+            return AntigravityParsedLine(kind: .initEvent(conversationID: cid), events: out)
 
         case "step_update":
-            guard let su = obj["step_update"] as? [String: Any] else { return [] }
+            guard let su = obj["step_update"] as? [String: Any] else {
+                return AntigravityParsedLine(kind: .other, events: [])
+            }
+            let cid = extractConversationID(from: su)
             let stepIdx = su["step_index"] as? Int ?? 0
             let state = (su["state"] as? String ?? "").uppercased()
             let stepType = (su["step_type"] as? String ?? "").lowercased()
@@ -428,21 +656,44 @@ public struct LocalCLIProviderClient: Sendable {
             } else if stepType == "agent_response" && state == "DONE" && out.isEmpty {
                 out.append(.status("Step \(stepIdx) · Planning next action…"))
             }
-            return out
+            return AntigravityParsedLine(kind: .stepUpdate(conversationID: cid), events: out)
 
         case "result":
-            guard let res = obj["result"] as? [String: Any] else { return [] }
+            guard let res = obj["result"] as? [String: Any] else {
+                return AntigravityParsedLine(kind: .other, events: [])
+            }
+            let cid = extractConversationID(from: res)
+            let status = (res["status"] as? String ?? "").uppercased()
+            let resp = res["response"] as? String
+            let errMsg = res["error"] as? String
+            let dur = res["duration_seconds"] as? Double
+
             var out: [AntigravityStreamEvent] = []
-            if let resp = res["response"] as? String, !resp.isEmpty {
+            if let cid {
+                out.append(.conversationID(cid))
+            }
+            let trimmedErr = errMsg?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if status == "ERROR" || !trimmedErr.isEmpty {
+                out.append(.turnError(trimmedErr.isEmpty ? "Antigravity returned an error." : trimmedErr))
+            } else if let resp, !resp.isEmpty {
                 out.append(.finalResponse(resp))
             }
-            if let dur = res["duration_seconds"] as? Double {
+            if let dur {
                 out.append(.status(String(format: "Completed in %.1fs", dur)))
             }
-            return out
+            return AntigravityParsedLine(
+                kind: .result(
+                    conversationID: cid,
+                    status: status,
+                    response: resp,
+                    error: errMsg,
+                    durationSeconds: dur
+                ),
+                events: out
+            )
 
         default:
-            return []
+            return AntigravityParsedLine(kind: .other, events: [])
         }
     }
 

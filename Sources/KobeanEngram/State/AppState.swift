@@ -98,6 +98,7 @@ public final class AppState: ObservableObject {
     public let historyImporter = HistoricalMemoryImporter()
 
     private var generationTask: Task<Void, Never>?
+    private var terminationObserver: NSObjectProtocol?
     private let supportDir: URL
 
     public init(supportDirectory: URL? = nil, launchBackgroundTasks: Bool = true) {
@@ -147,6 +148,15 @@ public final class AppState: ObservableObject {
 
         reloadVault()
 
+        let router = self.providerRouter
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak router] _ in
+            router?.shutdownAllSync()
+        }
+
         if launchBackgroundTasks {
             Task {
                 await refreshProviders()
@@ -158,6 +168,17 @@ public final class AppState: ObservableObject {
                 }
             }
         }
+    }
+
+    deinit {
+        if let observer = terminationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        providerRouter.shutdownAllSync()
+    }
+
+    public func shutdownBackgroundWorkersSync() {
+        providerRouter.shutdownAllSync()
     }
 
     // MARK: - Computed Helpers
@@ -632,6 +653,8 @@ public final class AppState: ObservableObject {
 
     public func deleteSession(id: UUID) {
         sessions.removeAll { $0.id == id }
+        let router = providerRouter
+        Task { await router.closeSession(id) }
         if selectedSessionID == id {
             selectedSessionID = sessions.first?.id
         }
@@ -651,9 +674,15 @@ public final class AppState: ObservableObject {
 
     public func setSessionWorkingDirectory(_ path: String) {
         guard let idx = currentSessionIndex else { return }
+        let previousPath = sessions[idx].workingDirectory
+        let sessionID = sessions[idx].id
         sessions[idx].workingDirectory = path
         if !path.isEmpty {
             sessions[idx].projectTag = MarkdownVaultStore.slugifyTag(URL(fileURLWithPath: path).lastPathComponent)
+        }
+        if previousPath != path {
+            let router = providerRouter
+            Task { await router.closeSession(sessionID) }
         }
         persistState()
     }
@@ -751,9 +780,13 @@ public final class AppState: ObservableObject {
         }
 
         // 1. Perform Cue-Triggered Cognitive Recall across the entire Markdown Vault!
+        let sessionID = sessions[sessionIdx].id
         let priorHistory = sessions[sessionIdx].messages
         let projectTag = sessions[sessionIdx].projectTag
         let workingDir = sessions[sessionIdx].workingDirectory
+        let existingAntigravityConversationID = sessions[sessionIdx].antigravityConversationID
+        let lastSyncedAntigravityMessageID = sessions[sessionIdx].antigravityLastSyncedMessageID
+        let transcriptPath = sessions[sessionIdx].transcriptRelativePath
         let recallBundle = recallEngine.recall(
             query: prompt,
             projectTag: projectTag,
@@ -792,20 +825,42 @@ public final class AppState: ObservableObject {
         let finalSystemPrompt = sysParts.joined(separator: "\n\n")
         let apiKey = secretStore.resolveAPIKey(for: provider).key
 
+        var continuationPrompt: String?
+        if provider.kind == .antigravityCLI,
+           let existingCID = existingAntigravityConversationID, !existingCID.isEmpty,
+           let lastSyncedID = lastSyncedAntigravityMessageID,
+           let syncIdx = priorHistory.lastIndex(where: { $0.id == lastSyncedID }) {
+            let previouslyRecalled = Set(
+                priorHistory[...syncIdx]
+                    .filter { $0.role == .assistant }
+                    .flatMap(\.recalledMemoryPaths)
+            )
+            continuationPrompt = LocalCLIProviderClient.composeAntigravityContinuationPrompt(
+                userPrompt: prompt,
+                priorHistory: priorHistory,
+                lastSyncedMessageID: lastSyncedID,
+                recallHits: recallBundle.hits,
+                sessionTranscriptPath: transcriptPath,
+                previouslyRecalledPaths: previouslyRecalled
+            )
+        }
+
         let request = ProviderTurnRequest(
             provider: provider,
             apiKey: apiKey,
             systemPrompt: finalSystemPrompt,
             history: priorHistory,
             userPrompt: prompt,
-            workingDirectory: workingDir
+            workingDirectory: workingDir,
+            sessionID: sessionID,
+            externalConversationID: provider.kind == .antigravityCLI ? existingAntigravityConversationID : nil,
+            continuationUserPrompt: continuationPrompt
         )
 
         isGenerating = true
         generationStartedAt = Date()
         liveActivityStatus = "Recalled \(recallBundle.hits.count) engram(s) · Contacting \(provider.name)…"
         liveActivityHistory = []
-        let sessionID = sessions[sessionIdx].id
 
         generationTask = Task { [weak self] in
             guard let self else { return }
@@ -821,6 +876,18 @@ public final class AppState: ObservableObject {
                     }
                 }
             }
+            let conversationIDCallback: @Sendable (String) -> Void = { [weak self] cid in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          let sIdx = self.sessions.firstIndex(where: { $0.id == sessionID }) else {
+                        return
+                    }
+                    if self.sessions[sIdx].antigravityConversationID != cid {
+                        self.sessions[sIdx].antigravityConversationID = cid
+                        self.persistState()
+                    }
+                }
+            }
             let deltaCallback: @Sendable (String) -> Void = { [weak self] delta in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -831,6 +898,7 @@ public final class AppState: ObservableObject {
                 let rawReply = try await self.providerRouter.streamTurn(
                     request,
                     onStatus: statusCallback,
+                    onConversationID: conversationIDCallback,
                     onDelta: deltaCallback
                 )
 
@@ -852,6 +920,14 @@ public final class AppState: ObservableObject {
                     self.generationTask = nil
                 }
             } catch is CancellationError {
+                await MainActor.run {
+                    self.isGenerating = false
+                    self.generationStartedAt = nil
+                    self.liveActivityStatus = ""
+                    self.liveActivityHistory = []
+                    self.generationTask = nil
+                }
+            } catch ProviderClientError.cancelled {
                 await MainActor.run {
                     self.isGenerating = false
                     self.generationStartedAt = nil
@@ -902,6 +978,9 @@ public final class AppState: ObservableObject {
 
         sessions[sIdx].messages[mIdx].content = cleanReply.isEmpty ? rawReply : cleanReply
         sessions[sIdx].updatedAt = Date()
+        if provider.kind == .antigravityCLI {
+            sessions[sIdx].antigravityLastSyncedMessageID = messageID
+        }
 
         if settings.recall.autoRecordLogbook {
             vaultStore.redactionPolicy = settings.redaction
@@ -1064,6 +1143,7 @@ public final class AppState: ObservableObject {
             let plan = UpdateInstaller.makeDefaultPlan(downloadedAssetURL: downloaded.localFileURL)
             try UpdateInstaller.launchDetachedInstaller(plan: plan)
             persistState()
+            shutdownBackgroundWorkersSync()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 NSApp.terminate(nil)
             }

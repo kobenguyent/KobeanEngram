@@ -7,6 +7,14 @@ public struct ProviderTurnRequest: Sendable {
     public var history: [ChatMessage]
     public var userPrompt: String
     public var workingDirectory: String
+    /// Optional chat session ID used to bind persistent CLI worker processes (e.g. Antigravity CLI).
+    /// Leave `nil` for ephemeral background tasks such as distillation or connection tests.
+    public var sessionID: UUID?
+    /// Optional provider-native conversation ID (e.g. Antigravity CLI `--conversation <id>`).
+    public var externalConversationID: String?
+    /// Optional compact continuation prompt used when continuing an existing provider-native conversation.
+    /// If resuming fails (e.g. deleted conversation), the client falls back to the full bootstrap prompt.
+    public var continuationUserPrompt: String?
 
     public init(
         provider: AIProviderConfig,
@@ -14,7 +22,10 @@ public struct ProviderTurnRequest: Sendable {
         systemPrompt: String,
         history: [ChatMessage],
         userPrompt: String,
-        workingDirectory: String = ""
+        workingDirectory: String = "",
+        sessionID: UUID? = nil,
+        externalConversationID: String? = nil,
+        continuationUserPrompt: String? = nil
     ) {
         self.provider = provider
         self.apiKey = apiKey
@@ -22,6 +33,9 @@ public struct ProviderTurnRequest: Sendable {
         self.history = history
         self.userPrompt = userPrompt
         self.workingDirectory = workingDirectory
+        self.sessionID = sessionID
+        self.externalConversationID = externalConversationID
+        self.continuationUserPrompt = continuationUserPrompt
     }
 }
 
@@ -62,13 +76,32 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
     private let anthropicClient = AnthropicClient()
     private let geminiClient = GeminiAPIClient()
     private let ollamaClient = OllamaClient()
-    private let cliClient = LocalCLIProviderClient()
+    public let cliClient: LocalCLIProviderClient
 
-    public init() {}
+    public init(cliClient: LocalCLIProviderClient = LocalCLIProviderClient()) {
+        self.cliClient = cliClient
+    }
+
+    deinit {
+        cliClient.shutdownAllSync()
+    }
+
+    public func closeSession(_ sessionID: UUID) async {
+        await cliClient.closeSession(sessionID)
+    }
+
+    public func shutdownAll() async {
+        await cliClient.shutdownAll()
+    }
+
+    public func shutdownAllSync() {
+        cliClient.shutdownAllSync()
+    }
 
     public func streamTurn(
         _ request: ProviderTurnRequest,
         onStatus: (@Sendable (String) -> Void)? = nil,
+        onConversationID: (@Sendable (String) -> Void)? = nil,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         switch request.provider.kind {
@@ -81,7 +114,12 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
         case .ollama:
             return try await ollamaClient.stream(request: request, onDelta: onDelta)
         case .claudeCLI, .geminiCLI, .antigravityCLI, .codexCLI, .copilotCLI, .openCodeCLI, .customCLI:
-            return try await cliClient.stream(request: request, onStatus: onStatus, onDelta: onDelta)
+            return try await cliClient.stream(
+                request: request,
+                onStatus: onStatus,
+                onDelta: onDelta,
+                onConversationID: onConversationID
+            )
         }
     }
 

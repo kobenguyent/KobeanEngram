@@ -353,6 +353,10 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     public var activeProviderID: String
     public var messages: [ChatMessage]
     public var transcriptRelativePath: String?
+    /// Persisted Antigravity CLI conversation ID (`--conversation <id>`) so sessions keep agent context across turns and app restarts.
+    public var antigravityConversationID: String?
+    /// ID of the most recent assistant message produced by Antigravity CLI in this session, used to detect intervening turns from other providers.
+    public var antigravityLastSyncedMessageID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -363,7 +367,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         projectTag: String = "",
         activeProviderID: String = "provider-ollama",
         messages: [ChatMessage] = [],
-        transcriptRelativePath: String? = nil
+        transcriptRelativePath: String? = nil,
+        antigravityConversationID: String? = nil,
+        antigravityLastSyncedMessageID: UUID? = nil
     ) {
         self.id = id
         self.title = title
@@ -374,5 +380,28 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.activeProviderID = activeProviderID
         self.messages = messages
         self.transcriptRelativePath = transcriptRelativePath
+        self.antigravityConversationID = antigravityConversationID
+        self.antigravityLastSyncedMessageID = antigravityLastSyncedMessageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, updatedAt, workingDirectory, projectTag
+        case activeProviderID, messages, transcriptRelativePath
+        case antigravityConversationID, antigravityLastSyncedMessageID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.workingDirectory = try c.decode(String.self, forKey: .workingDirectory)
+        self.projectTag = try c.decode(String.self, forKey: .projectTag)
+        self.activeProviderID = try c.decode(String.self, forKey: .activeProviderID)
+        self.messages = try c.decode([ChatMessage].self, forKey: .messages)
+        self.transcriptRelativePath = try c.decodeIfPresent(String.self, forKey: .transcriptRelativePath)
+        self.antigravityConversationID = try c.decodeIfPresent(String.self, forKey: .antigravityConversationID)
+        self.antigravityLastSyncedMessageID = try c.decodeIfPresent(UUID.self, forKey: .antigravityLastSyncedMessageID)
     }
 }
