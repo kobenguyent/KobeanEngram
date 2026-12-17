@@ -1144,8 +1144,29 @@ public final class AppState: ObservableObject {
             try UpdateInstaller.launchDetachedInstaller(plan: plan)
             persistState()
             shutdownBackgroundWorkersSync()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+
+            // Dismiss modal update sheet before terminating so AppKit never blocks NSApp.terminate(nil).
+            showUpdateSheet = false
+            for win in NSApp.windows {
+                for sheet in win.sheets {
+                    win.endSheet(sheet, returnCode: .cancel)
+                    sheet.orderOut(nil)
+                }
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                for win in NSApp.windows {
+                    for sheet in win.sheets {
+                        win.endSheet(sheet, returnCode: .cancel)
+                        sheet.orderOut(nil)
+                    }
+                    win.orderOut(nil)
+                }
                 NSApp.terminate(nil)
+            }
+            // Failsafe: state is already persisted and background workers shut down, so guarantee exit for the updater.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                exit(0)
             }
         } catch {
             updateState = .failed(message: error.localizedDescription)

@@ -206,15 +206,18 @@ public enum UpdateInstaller {
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kobeanengram-updater.log")
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-        process.arguments = ["/bin/bash", scriptURL.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [
+            "-c",
+            "nohup /bin/bash \(shellQuote(scriptURL.path)) </dev/null >\(shellQuote(logURL.path)) 2>&1 &"
+        ]
 
         do {
             try process.run()
+            process.waitUntilExit()
         } catch {
             throw UpdateInstallerError.failedToLaunchHelper(error.localizedDescription)
         }

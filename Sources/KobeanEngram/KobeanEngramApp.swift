@@ -2,6 +2,7 @@ import AppKit
 import KobeanEngramCore
 import SwiftUI
 
+@MainActor
 final class KobeanEngramAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -10,6 +11,17 @@ final class KobeanEngramAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // End any open window-modal sheets (e.g. UpdateSheetView) so AppKit never vetoes Cmd+Q or update quits.
+        for win in NSApp.windows {
+            for sheet in win.sheets {
+                win.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+        }
+        return .terminateNow
     }
 }
 
