@@ -60,6 +60,10 @@ public final class AppState: ObservableObject {
     @Published public var sessions: [ChatSession]
     @Published public var selectedSessionID: UUID?
 
+    // Providers & Model Discovery State
+    @Published public var refreshingModelProviderIDs: Set<String> = []
+    @Published public var lastConfigSyncMessage: String?
+
     // Chat Streaming State
     @Published public var isGenerating: Bool = false
     @Published public var isDistilling: Bool = false
@@ -113,7 +117,7 @@ public final class AppState: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.supportDir = dir
 
-        let loadedSettings = Self.loadJSON(AppSettings.self, from: dir.appendingPathComponent("settings.json"))
+        var loadedSettings = Self.loadJSON(AppSettings.self, from: dir.appendingPathComponent("settings.json"))
             ?? AppSettings()
         var loadedProviders = Self.loadJSON([AIProviderConfig].self, from: dir.appendingPathComponent("providers.json"))
             ?? AIProviderConfig.defaultProviders()
@@ -123,6 +127,25 @@ public final class AppState: ObservableObject {
                 loadedProviders.append(builtIn)
             }
         }
+
+        // If external portable config.json was edited outside the app more recently than local state, apply it cleanly.
+        if loadedSettings.harnessDefaults.autoSyncExternalConfigFile {
+            let extPath = loadedSettings.harnessDefaults.resolvedConfigFilePath
+            let extDate = EngramConfigFileStore.fileModificationDate(atPath: extPath)
+            let localSettingsDate = EngramConfigFileStore.fileModificationDate(atPath: dir.appendingPathComponent("settings.json").path)
+            let localProvidersDate = EngramConfigFileStore.fileModificationDate(atPath: dir.appendingPathComponent("providers.json").path)
+            let latestLocalDate = [localSettingsDate, localProvidersDate].compactMap { $0 }.max()
+
+            if let extDate,
+               latestLocalDate == nil || extDate.timeIntervalSince(latestLocalDate!) > 1.0,
+               let doc = try? EngramConfigFileStore.load(fromPath: extPath) {
+                EngramConfigFileStore.apply(document: doc, to: &loadedSettings, providers: &loadedProviders)
+            } else if extDate == nil {
+                let initialDoc = EngramConfigFileStore.makeDocument(settings: loadedSettings, providers: loadedProviders)
+                _ = try? EngramConfigFileStore.write(document: initialDoc, toPath: extPath)
+            }
+        }
+
         let loadedSessions = Self.loadJSON([ChatSession].self, from: dir.appendingPathComponent("sessions.json"))
             ?? []
         let loadedReceipts = Self.loadJSON([String: ImportedArtifactReceipt].self, from: dir.appendingPathComponent("imported-manifest.json"))
@@ -134,10 +157,16 @@ public final class AppState: ObservableObject {
         self.vaultStore = MarkdownVaultStore(rootPath: loadedSettings.vaultPath, redactionPolicy: loadedSettings.redaction)
 
         if loadedSessions.isEmpty {
+            let defaultID = loadedSettings.harnessDefaults.defaultProviderID
+            let resolvedProviderID = (!defaultID.isEmpty && loadedProviders.contains(where: { $0.id == defaultID }))
+                ? defaultID
+                : (loadedProviders.first(where: \.isEnabled)?.id ?? loadedProviders.first?.id ?? "provider-ollama")
+            let defaultModel = loadedSettings.harnessDefaults.defaultModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             let initial = ChatSession(
                 title: "First Engram Session",
                 workingDirectory: loadedSettings.defaultWorkingDirectory,
-                activeProviderID: loadedProviders.first?.id ?? "provider-ollama"
+                activeProviderID: resolvedProviderID,
+                activeModelOverride: defaultModel.isEmpty ? nil : defaultModel
             )
             self.sessions = [initial]
             self.selectedSessionID = initial.id
@@ -155,6 +184,15 @@ public final class AppState: ObservableObject {
             queue: .main
         ) { [weak router] _ in
             router?.shutdownAllSync()
+        }
+
+        let initialIdleMin = loadedSettings.harnessDefaults.antigravityIdleTimeoutMinutes
+        let initialMaxIdle = loadedSettings.harnessDefaults.antigravityMaxIdleWorkers
+        Task {
+            await router.updateAntigravityPoolLimits(
+                idleTimeoutMinutes: initialIdleMin,
+                maxIdleWorkers: initialMaxIdle
+            )
         }
 
         if launchBackgroundTasks {
@@ -193,15 +231,109 @@ public final class AppState: ObservableObject {
         return sessions[idx]
     }
 
-    public var activeProvider: AIProviderConfig? {
+    public var enabledProviders: [AIProviderConfig] {
+        let enabled = providers.filter(\.isEnabled)
+        return enabled.isEmpty ? providers : enabled
+    }
+
+    /// Raw base `AIProviderConfig` for the current session without per-session model/preset/mode overrides.
+    public var activeBaseProvider: AIProviderConfig? {
         if let session = currentSession,
            let matched = providers.first(where: { $0.id == session.activeProviderID }) {
             return matched
         }
-        return providers.first
+        return enabledProviders.first ?? providers.first
     }
 
-    // MARK: - Persistence
+    /// Active preset applied to the current session, if any.
+    public var activePreset: HarnessPreset? {
+        guard let presetID = currentSession?.activePresetID, !presetID.isEmpty else { return nil }
+        return settings.harnessDefaults.presets.first(where: { $0.id == presetID })
+    }
+
+    /// Effective `AIProviderConfig` for `session` with any active preset, per-session model, execution mode, and reasoning effort overrides applied.
+    public func effectiveProvider(for session: ChatSession? = nil) -> AIProviderConfig? {
+        let targetSession = session ?? currentSession
+        let base: AIProviderConfig?
+        if let targetSession,
+           let matched = providers.first(where: { $0.id == targetSession.activeProviderID }) {
+            base = matched
+        } else {
+            base = enabledProviders.first ?? providers.first
+        }
+        guard let base else { return nil }
+        guard let targetSession else { return base }
+
+        let preset = targetSession.activePresetID.flatMap { pid in
+            settings.harnessDefaults.presets.first(where: { $0.id == pid })
+        }
+        return base.applying(
+            preset: preset,
+            modelOverride: targetSession.activeModelOverride,
+            executionModeOverride: targetSession.sessionExecutionModeOverride,
+            reasoningEffortOverride: targetSession.sessionReasoningEffortOverride
+        )
+    }
+
+    public var activeProvider: AIProviderConfig? {
+        effectiveProvider(for: currentSession)
+    }
+
+    /// Returns a clean ordered list of selectable LLM models for `provider` (keeping `"default"` first if present).
+    public func availableModels(for provider: AIProviderConfig) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        func appendIfNew(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                result.append(trimmed)
+            }
+        }
+        if provider.availableModels.contains("default") || provider.kind.isCLI {
+            appendIfNew("default")
+        }
+        for m in provider.availableModels {
+            appendIfNew(m)
+        }
+        appendIfNew(provider.model)
+        if let cur = currentSession, cur.activeProviderID == provider.id, let ov = cur.activeModelOverride {
+            appendIfNew(ov)
+        }
+        return result
+    }
+
+    /// Resolves the preferred default harness and optional default LLM model for new sessions.
+    public func resolveDefaultProviderAndModel() -> (providerID: String, modelOverride: String?) {
+        let cfg = settings.harnessDefaults
+        let configuredID = cfg.defaultProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuredModel = cfg.defaultModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !configuredID.isEmpty,
+           let matched = providers.first(where: { $0.id == configuredID && $0.isEnabled }) {
+            return (matched.id, configuredModel.isEmpty ? nil : configuredModel)
+        }
+        if let firstReady = enabledProviders.first(where: { probeResults[$0.id]?.authState == .ready }) {
+            return (firstReady.id, nil)
+        }
+        let fallback = activeBaseProvider?.id ?? enabledProviders.first?.id ?? providers.first?.id ?? "provider-ollama"
+        return (fallback, nil)
+    }
+
+    /// Resolves the harness + LLM used for `/distill` memory consolidation (falling back to the active chat harness).
+    public func resolveDistillationProvider() -> AIProviderConfig? {
+        let cfg = settings.harnessDefaults
+        let customID = cfg.distillationProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customModel = cfg.distillationModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customID.isEmpty, let base = providers.first(where: { $0.id == customID }) {
+            return base.applying(modelOverride: customModel.isEmpty ? nil : customModel)
+        }
+        if let active = activeProvider {
+            return customModel.isEmpty ? active : active.applying(modelOverride: customModel)
+        }
+        return nil
+    }
+
+    // MARK: - Persistence & Portable Configuration File
 
     public func persistState() {
         vaultStore.redactionPolicy = settings.redaction
@@ -220,6 +352,98 @@ public final class AppState: ObservableObject {
         }
         Self.saveJSON(sanitizedSessions, to: supportDir.appendingPathComponent("sessions.json"))
         Self.saveJSON(importedReceipts, to: supportDir.appendingPathComponent("imported-manifest.json"))
+
+        if settings.harnessDefaults.autoSyncExternalConfigFile {
+            let doc = EngramConfigFileStore.makeDocument(settings: settings, providers: providers)
+            _ = try? EngramConfigFileStore.write(document: doc, toPath: settings.harnessDefaults.resolvedConfigFilePath)
+        }
+
+        let idleMin = settings.harnessDefaults.antigravityIdleTimeoutMinutes
+        let maxIdle = settings.harnessDefaults.antigravityMaxIdleWorkers
+        let router = providerRouter
+        Task {
+            await router.updateAntigravityPoolLimits(idleTimeoutMinutes: idleMin, maxIdleWorkers: maxIdle)
+        }
+    }
+
+    @discardableResult
+    public func syncExternalConfigFileNow() -> URL? {
+        let doc = EngramConfigFileStore.makeDocument(settings: settings, providers: providers)
+        do {
+            let url = try EngramConfigFileStore.write(document: doc, toPath: settings.harnessDefaults.resolvedConfigFilePath)
+            lastConfigSyncMessage = "Synced to \(url.path)"
+            flashStatus("Saved config to \(url.lastPathComponent)")
+            return url
+        } catch {
+            lastConfigSyncMessage = "Sync failed: \(error.localizedDescription)"
+            flashStatus("Config sync failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func reloadExternalConfigFile() {
+        let path = settings.harnessDefaults.resolvedConfigFilePath
+        do {
+            let previousVault = settings.vaultPath
+            let doc = try EngramConfigFileStore.load(fromPath: path)
+            EngramConfigFileStore.apply(document: doc, to: &settings, providers: &providers)
+            persistState()
+            if settings.vaultPath != previousVault {
+                reloadVault()
+            }
+            lastConfigSyncMessage = "Reloaded from \(path)"
+            flashStatus("Reloaded harness & LLM config from \(URL(fileURLWithPath: path).lastPathComponent)")
+            Task { await refreshProviders() }
+        } catch {
+            lastConfigSyncMessage = "Reload failed: \(error.localizedDescription)"
+            flashStatus("Failed to load config: \(error.localizedDescription)")
+        }
+    }
+
+    public func exportConfigFile(to url: URL) {
+        let doc = EngramConfigFileStore.makeDocument(settings: settings, providers: providers)
+        do {
+            try EngramConfigFileStore.write(document: doc, toPath: url.path)
+            lastConfigSyncMessage = "Exported to \(url.path)"
+            flashStatus("Exported config to \(url.lastPathComponent)")
+        } catch {
+            lastConfigSyncMessage = "Export failed: \(error.localizedDescription)"
+            flashStatus("Export failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func importConfigFile(from url: URL) {
+        do {
+            let previousVault = settings.vaultPath
+            let doc = try EngramConfigFileStore.load(fromPath: url.path)
+            EngramConfigFileStore.apply(document: doc, to: &settings, providers: &providers)
+            persistState()
+            if settings.vaultPath != previousVault {
+                reloadVault()
+            }
+            lastConfigSyncMessage = "Imported from \(url.lastPathComponent)"
+            flashStatus("Imported \(doc.harnesses.count) harness(es) & \(doc.presets.count) preset(s)")
+            Task { await refreshProviders() }
+        } catch {
+            lastConfigSyncMessage = "Import failed: \(error.localizedDescription)"
+            flashStatus("Import failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func openConfigFileInEditor() {
+        let path = settings.harnessDefaults.resolvedConfigFilePath
+        if !FileManager.default.fileExists(atPath: path) {
+            _ = syncExternalConfigFileNow()
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    public func revealConfigFileInFinder() {
+        let path = settings.harnessDefaults.resolvedConfigFilePath
+        if !FileManager.default.fileExists(atPath: path) {
+            _ = syncExternalConfigFileNow()
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     private static func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
@@ -545,8 +769,17 @@ public final class AppState: ObservableObject {
             let id = updated[idx].id
             if let result = probed[id] {
                 if !result.discoveredModels.isEmpty {
-                    updated[idx].availableModels = result.discoveredModels
-                    if !result.discoveredModels.contains(updated[idx].model),
+                    let currentModel = updated[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var mergedModels = result.discoveredModels
+                    // Preserve any user-chosen custom model (unless Ollama's hardcoded default isn't installed locally)
+                    let isUninstalledDefaultOllama = updated[idx].kind == .ollama
+                        && ProviderKind.ollama.defaultModels.contains(currentModel)
+                        && !mergedModels.contains(currentModel)
+                    if !currentModel.isEmpty && !isUninstalledDefaultOllama && !mergedModels.contains(currentModel) {
+                        mergedModels.append(currentModel)
+                    }
+                    updated[idx].availableModels = mergedModels
+                    if currentModel.isEmpty || isUninstalledDefaultOllama,
                        let first = result.discoveredModels.first {
                         updated[idx].model = first
                     }
@@ -558,25 +791,130 @@ public final class AppState: ObservableObject {
         }
         providers = updated
 
-        // If the current session's active provider isn't ready yet, auto-switch to the first ready provider
+        // If the current session is brand new and its provider isn't ready, switch to preferred default or first ready enabled provider
         if let idx = currentSessionIndex, sessions[idx].messages.isEmpty {
             let curID = sessions[idx].activeProviderID
-            if probed[curID]?.authState != .ready,
-               let firstReady = providers.first(where: { probed[$0.id]?.authState == .ready }) {
+            let preferredID = settings.harnessDefaults.defaultProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !preferredID.isEmpty,
+               probed[preferredID]?.authState == .ready,
+               let prefProvider = providers.first(where: { $0.id == preferredID && $0.isEnabled }),
+               curID != prefProvider.id {
+                sessions[idx].activeProviderID = prefProvider.id
+                let defaultModel = settings.harnessDefaults.defaultModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !defaultModel.isEmpty {
+                    sessions[idx].activeModelOverride = defaultModel
+                }
+            } else if probed[curID]?.authState != .ready,
+                      let firstReady = enabledProviders.first(where: { probed[$0.id]?.authState == .ready }) {
                 sessions[idx].activeProviderID = firstReady.id
             }
         }
         persistState()
     }
 
-    public func updateProvider(_ provider: AIProviderConfig) {
+    /// Actively fetches available LLM models for one specific provider/harness without re-probing everything.
+    public func refreshModels(for providerID: String) async {
+        guard let provider = providers.first(where: { $0.id == providerID }) else { return }
+        refreshingModelProviderIDs.insert(providerID)
+        defer { refreshingModelProviderIDs.remove(providerID) }
+
+        let discovered = await LocalProviderDetector.discoverModels(for: provider, secretStore: secretStore)
+        guard !discovered.isEmpty else {
+            flashStatus("No live models returned for \(provider.name) — keeping preset list")
+            return
+        }
+
+        if let idx = providers.firstIndex(where: { $0.id == providerID }) {
+            let current = providers[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
+            var merged = discovered
+            if !current.isEmpty && !merged.contains(current) {
+                merged.append(current)
+            }
+            providers[idx].availableModels = merged
+            persistState()
+            flashStatus("Discovered \(discovered.count) model\(discovered.count == 1 ? "" : "s") for \(provider.name)")
+        }
+    }
+
+    public func updateProvider(_ provider: AIProviderConfig, reprobe: Bool = false) {
         if let idx = providers.firstIndex(where: { $0.id == provider.id }) {
             providers[idx] = provider
         } else {
             providers.append(provider)
         }
         persistState()
-        Task { await refreshProviders() }
+        if reprobe {
+            Task { await refreshProviders() }
+        }
+    }
+
+    public func addCustomModel(_ rawModelID: String, toProviderID providerID: String, selectNow: Bool = true) {
+        let trimmed = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = providers.firstIndex(where: { $0.id == providerID }) else { return }
+        if !providers[idx].availableModels.contains(trimmed) {
+            providers[idx].availableModels.append(trimmed)
+        }
+        if selectNow {
+            providers[idx].model = trimmed
+        }
+        persistState()
+        flashStatus("Added model `\(trimmed)` to \(providers[idx].name)")
+    }
+
+    public func resetProviderHarnessOptions(providerID: String) {
+        guard let idx = providers.firstIndex(where: { $0.id == providerID }) else { return }
+        providers[idx].harness = ProviderHarnessOptions()
+        persistState()
+        flashStatus("Reset harness options for \(providers[idx].name)")
+    }
+
+    public func setDefaultHarness(providerID: String, modelOverride: String = "") {
+        settings.harnessDefaults.defaultProviderID = providerID
+        settings.harnessDefaults.defaultModelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistState()
+        if let p = providers.first(where: { $0.id == providerID }) {
+            let modelSuffix = modelOverride.isEmpty ? "" : " (\(modelOverride))"
+            flashStatus("Default harness set to \(p.name)\(modelSuffix)")
+        } else {
+            flashStatus("Default harness set to Auto-detect")
+        }
+    }
+
+    public func savePreset(_ preset: HarnessPreset) {
+        if let idx = settings.harnessDefaults.presets.firstIndex(where: { $0.id == preset.id }) {
+            settings.harnessDefaults.presets[idx] = preset
+        } else {
+            settings.harnessDefaults.presets.append(preset)
+        }
+        persistState()
+        flashStatus("Saved preset \"\(preset.name)\"")
+    }
+
+    public func deletePreset(id: String) {
+        settings.harnessDefaults.presets.removeAll { $0.id == id }
+        for idx in sessions.indices where sessions[idx].activePresetID == id {
+            sessions[idx].activePresetID = nil
+        }
+        persistState()
+        flashStatus("Removed harness preset")
+    }
+
+    public func applyPreset(_ preset: HarnessPreset) {
+        guard let idx = currentSessionIndex else { return }
+        guard providers.contains(where: { $0.id == preset.providerID }) else {
+            flashStatus("Preset harness not found (\(preset.providerID))")
+            return
+        }
+        sessions[idx].activeProviderID = preset.providerID
+        sessions[idx].activePresetID = preset.id
+        let trimmedModel = preset.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        sessions[idx].activeModelOverride = trimmedModel.isEmpty ? nil : trimmedModel
+        sessions[idx].sessionExecutionModeOverride = nil
+        sessions[idx].sessionReasoningEffortOverride = nil
+        sessions[idx].updatedAt = Date()
+        persistState()
+        flashStatus("Applied preset \"\(preset.name)\"")
     }
 
     public func addCustomProvider(name: String, kind: ProviderKind, baseURL: String, model: String, executablePath: String, customArgs: String) {
@@ -633,17 +971,15 @@ public final class AppState: ObservableObject {
     public func createNewSession(workingDirectory: String? = nil) {
         // Reload vault so any external edits (Obsidian/VS Code) are immediately ready for recall in this new chat
         reloadVault()
-        let preferredProvider = providers.first(where: { probeResults[$0.id]?.authState == .ready })?.id
-            ?? activeProvider?.id
-            ?? providers.first?.id
-            ?? "provider-ollama"
+        let (preferredProvider, defaultModelOverride) = resolveDefaultProviderAndModel()
         let dir = workingDirectory ?? settings.defaultWorkingDirectory
         let tag = dir.isEmpty ? "" : MarkdownVaultStore.slugifyTag(URL(fileURLWithPath: dir).lastPathComponent)
         let session = ChatSession(
             title: "New Session",
             workingDirectory: dir,
             projectTag: tag,
-            activeProviderID: preferredProvider
+            activeProviderID: preferredProvider,
+            activeModelOverride: defaultModelOverride
         )
         sessions.insert(session, at: 0)
         selectedSessionID = session.id
@@ -669,9 +1005,64 @@ public final class AppState: ObservableObject {
 
     public func setSessionProvider(providerID: String) {
         guard let idx = currentSessionIndex else { return }
-        sessions[idx].activeProviderID = providerID
+        if sessions[idx].activeProviderID != providerID {
+            sessions[idx].activeProviderID = providerID
+            sessions[idx].activeModelOverride = nil
+            sessions[idx].activePresetID = nil
+            sessions[idx].sessionExecutionModeOverride = nil
+            sessions[idx].sessionReasoningEffortOverride = nil
+        }
         sessions[idx].updatedAt = Date()
         persistState()
+    }
+
+    public func setSessionModel(_ rawModel: String, setAsProviderDefault: Bool = false) {
+        guard let idx = currentSessionIndex else { return }
+        let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let pid = sessions[idx].activeProviderID
+
+        if let pIdx = providers.firstIndex(where: { $0.id == pid }) {
+            if !providers[pIdx].availableModels.contains(trimmed) {
+                providers[pIdx].availableModels.append(trimmed)
+            }
+            if setAsProviderDefault {
+                providers[pIdx].model = trimmed
+                sessions[idx].activeModelOverride = nil
+            } else {
+                sessions[idx].activeModelOverride = (trimmed == providers[pIdx].model && sessions[idx].activePresetID == nil) ? nil : trimmed
+            }
+        } else {
+            sessions[idx].activeModelOverride = trimmed
+        }
+        sessions[idx].updatedAt = Date()
+        persistState()
+        flashStatus(setAsProviderDefault ? "Pinned `\(trimmed)` as harness default" : "Switched session LLM to `\(trimmed)`")
+    }
+
+    public func setSessionExecutionMode(_ mode: HarnessExecutionMode?) {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].sessionExecutionModeOverride = mode
+        sessions[idx].updatedAt = Date()
+        persistState()
+    }
+
+    public func setSessionReasoningEffort(_ effort: ReasoningEffort?) {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].sessionReasoningEffortOverride = effort
+        sessions[idx].updatedAt = Date()
+        persistState()
+    }
+
+    public func clearSessionHarnessOverrides() {
+        guard let idx = currentSessionIndex else { return }
+        sessions[idx].activeModelOverride = nil
+        sessions[idx].activePresetID = nil
+        sessions[idx].sessionExecutionModeOverride = nil
+        sessions[idx].sessionReasoningEffortOverride = nil
+        sessions[idx].updatedAt = Date()
+        persistState()
+        flashStatus("Cleared session harness overrides")
     }
 
     public func setSessionWorkingDirectory(_ path: String) {
@@ -766,6 +1157,10 @@ public final class AppState: ObservableObject {
 
         if prompt.lowercased() == "/distill" {
             Task { await distillRecentLogbooks() }
+            return
+        }
+
+        if handleHarnessSlashCommand(prompt, sessionIdx: sessionIdx) {
             return
         }
 
@@ -1025,7 +1420,7 @@ public final class AppState: ObservableObject {
     // MARK: - AI Memory Consolidation ("Sleep / Distill")
 
     public func distillRecentLogbooks() async {
-        guard !isDistilling, let provider = activeProvider else { return }
+        guard !isDistilling, let provider = resolveDistillationProvider() else { return }
         let logbooks = vaultDocuments.filter { $0.tier == .episodic }.prefix(3)
         guard !logbooks.isEmpty else {
             flashStatus("No daily logbook entries to distill yet.")
@@ -1183,5 +1578,132 @@ public final class AppState: ObservableObject {
                 self.statusBannerMessage = nil
             }
         }
+    }
+
+    // MARK: - Local Harness & LLM Slash Commands
+
+    private func handleHarnessSlashCommand(_ prompt: String, sessionIdx: Int) -> Bool {
+        let lower = prompt.lowercased()
+
+        func appendLocalReply(_ reply: String, modelLabel: String) {
+            sessions[sessionIdx].messages.append(ChatMessage(role: .user, content: prompt))
+            sessions[sessionIdx].messages.append(ChatMessage(
+                role: .assistant,
+                content: reply,
+                providerName: "KobeanEngram Config",
+                modelName: modelLabel
+            ))
+            persistState()
+        }
+
+        if lower == "/model" || lower.hasPrefix("/model ") {
+            let arg = String(prompt.dropFirst("/model".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let active = activeProvider else {
+                appendLocalReply("No active harness selected.", modelLabel: "Harness Config")
+                return true
+            }
+            if arg.isEmpty {
+                let list = availableModels(for: active)
+                    .map { m in m == active.model ? "- **\(m)** _(active)_" : "- `\(m)`" }
+                    .joined(separator: "\n")
+                appendLocalReply(
+                    "### Active LLM for \(active.name)\nCurrent model: **`\(active.model)`**\n\nAvailable models:\n\(list)\n\nUse `/model <model-id>` to switch.",
+                    modelLabel: "LLM Switcher"
+                )
+            } else {
+                setSessionModel(arg)
+                appendLocalReply("Switched **\(active.name)** session LLM to **`\(arg)`**.", modelLabel: "LLM Switcher")
+            }
+            return true
+        }
+
+        if lower == "/harness" || lower.hasPrefix("/harness ") {
+            let arg = String(prompt.dropFirst("/harness".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if arg.isEmpty {
+                let lines = providers.map { p -> String in
+                    let state = probeResults[p.id]?.authState.label ?? "Checking"
+                    let activeMark = p.id == sessions[sessionIdx].activeProviderID ? " _(active)_" : ""
+                    return "- **\(p.name)** (`\(p.id)`) — model `\(p.model)` · \(state)\(activeMark)"
+                }.joined(separator: "\n")
+                appendLocalReply(
+                    "### Available Harnesses\n\(lines)\n\nUse `/harness <name-or-id>` to switch.",
+                    modelLabel: "Harness Switcher"
+                )
+            } else {
+                let q = arg.lowercased()
+                if let match = providers.first(where: {
+                    $0.id.lowercased() == q
+                    || $0.name.lowercased() == q
+                    || $0.kind.shortBadge.lowercased() == q
+                    || $0.kind.rawValue.lowercased() == q
+                }) ?? providers.first(where: {
+                    $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q)
+                }) {
+                    setSessionProvider(providerID: match.id)
+                    appendLocalReply("Switched session harness to **\(match.name)** (`\(match.model)`).", modelLabel: "Harness Switcher")
+                } else {
+                    appendLocalReply("No harness matched `\(arg)`. Run `/harness` to list all configured harnesses.", modelLabel: "Harness Switcher")
+                }
+            }
+            return true
+        }
+
+        if lower == "/mode" || lower.hasPrefix("/mode ") {
+            let arg = String(prompt.dropFirst("/mode".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if arg.isEmpty {
+                let current = activeProvider?.harness.executionMode.displayName ?? "Harness Default"
+                let opts = HarnessExecutionMode.allCases.map { "`\($0.rawValue)` (\($0.shortBadge))" }.joined(separator: ", ")
+                appendLocalReply("Current execution mode: **\(current)**.\n\nOptions: \(opts)\n\nUse `/mode <option>`.", modelLabel: "Harness Mode")
+            } else if let parsed = HarnessExecutionMode.parse(arg) {
+                setSessionExecutionMode(parsed == .harnessDefault ? nil : parsed)
+                appendLocalReply("Session execution mode set to **\(parsed.displayName)**.", modelLabel: "Harness Mode")
+            } else {
+                appendLocalReply("Unknown execution mode `\(arg)`. Valid modes: `default`, `plan`, `accept-edits`, `auto`, `full`.", modelLabel: "Harness Mode")
+            }
+            return true
+        }
+
+        if lower == "/effort" || lower.hasPrefix("/effort ") {
+            let arg = String(prompt.dropFirst("/effort".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if arg.isEmpty {
+                let current = activeProvider?.harness.reasoningEffort.displayName ?? "Harness Default"
+                let opts = ReasoningEffort.allCases.map { "`\($0.rawValue)`" }.joined(separator: ", ")
+                appendLocalReply("Current reasoning effort: **\(current)**.\n\nOptions: \(opts)\n\nUse `/effort <level>`.", modelLabel: "Reasoning Effort")
+            } else if let parsed = ReasoningEffort.parse(arg) {
+                setSessionReasoningEffort(parsed == .harnessDefault ? nil : parsed)
+                appendLocalReply("Session reasoning effort set to **\(parsed.displayName)**.", modelLabel: "Reasoning Effort")
+            } else {
+                appendLocalReply("Unknown effort level `\(arg)`. Valid levels: `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max`.", modelLabel: "Reasoning Effort")
+            }
+            return true
+        }
+
+        if lower == "/preset" || lower.hasPrefix("/preset ") {
+            let arg = String(prompt.dropFirst("/preset".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let presets = settings.harnessDefaults.presets
+            if arg.isEmpty {
+                if presets.isEmpty {
+                    appendLocalReply("No harness presets saved yet. Create presets in **Settings → Harness & LLM** or **AI Providers**.", modelLabel: "Harness Presets")
+                } else {
+                    let lines = presets.map { p in
+                        let providerName = providers.first(where: { $0.id == p.providerID })?.name ?? p.providerID
+                        return "- **\(p.name)** — \(providerName) · `\(p.model)`"
+                    }.joined(separator: "\n")
+                    appendLocalReply("### Saved Harness Presets\n\(lines)\n\nUse `/preset <name>` to apply.", modelLabel: "Harness Presets")
+                }
+            } else {
+                let q = arg.lowercased()
+                if let match = presets.first(where: { $0.name.lowercased() == q || $0.id.lowercased() == q })
+                    ?? presets.first(where: { $0.name.lowercased().contains(q) }) {
+                    applyPreset(match)
+                    appendLocalReply("Applied harness preset **\(match.name)** (`\(match.model)`).", modelLabel: "Harness Presets")
+                } else {
+                    appendLocalReply("No preset matched `\(arg)`. Run `/preset` to see saved presets.", modelLabel: "Harness Presets")
+                }
+            }
+            return true
+        }
+
+        return false
     }
 }

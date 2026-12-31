@@ -106,9 +106,9 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable 
         case .antigravityCLI:
             return ["default", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-medium", "claude-opus-5-5-high", "claude-sonnet-5-5-medium"]
         case .codexCLI:
-            return ["default", "o4-mini", "gpt-4.1"]
+            return ["default", "gpt-5.3-codex", "gpt-5.2-codex", "o4-mini", "gpt-4.1"]
         case .copilotCLI:
-            return ["default"]
+            return ["default", "claude-sonnet-4.6", "claude-opus-4.6", "gpt-5.3-codex", "gpt-5.2", "gemini-3-pro-preview", "gpt-4.1"]
         case .openCodeCLI:
             return ["default"]
         case .customCLI:
@@ -191,10 +191,12 @@ public struct AIProviderConfig: Identifiable, Codable, Equatable, Sendable {
     public var model: String
     public var availableModels: [String]
     public var executablePath: String
-    /// Used by `.customCLI`; supports `{prompt}` placeholder, or pipes prompt via stdin if omitted.
+    /// Used by `.customCLI`; supports `{prompt}` and `{model}` placeholders, or pipes prompt via stdin if omitted.
     public var customCLIArguments: String
     public var isEnabled: Bool
     public var systemPromptOverride: String
+    /// Fine-grained CLI harness execution flags & API generation parameters.
+    public var harness: ProviderHarnessOptions
 
     public init(
         id: String = UUID().uuidString,
@@ -206,7 +208,8 @@ public struct AIProviderConfig: Identifiable, Codable, Equatable, Sendable {
         executablePath: String = "",
         customCLIArguments: String = "",
         isEnabled: Bool = true,
-        systemPromptOverride: String = ""
+        systemPromptOverride: String = "",
+        harness: ProviderHarnessOptions = ProviderHarnessOptions()
     ) {
         self.id = id
         self.name = name
@@ -219,6 +222,64 @@ public struct AIProviderConfig: Identifiable, Codable, Equatable, Sendable {
         self.customCLIArguments = customCLIArguments
         self.isEnabled = isEnabled
         self.systemPromptOverride = systemPromptOverride
+        self.harness = harness
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, baseURL, model, availableModels
+        case executablePath, customCLIArguments, isEnabled, systemPromptOverride
+        case harness
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedKind = try c.decode(ProviderKind.self, forKey: .kind)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? decodedKind.displayName
+        self.kind = decodedKind
+        self.baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? decodedKind.defaultBaseURL
+        let models = try c.decodeIfPresent([String].self, forKey: .availableModels) ?? decodedKind.defaultModels
+        self.availableModels = models
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? models.first ?? "default"
+        self.executablePath = try c.decodeIfPresent(String.self, forKey: .executablePath) ?? ""
+        self.customCLIArguments = try c.decodeIfPresent(String.self, forKey: .customCLIArguments) ?? ""
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.systemPromptOverride = try c.decodeIfPresent(String.self, forKey: .systemPromptOverride) ?? ""
+        self.harness = try c.decodeIfPresent(ProviderHarnessOptions.self, forKey: .harness) ?? ProviderHarnessOptions()
+    }
+
+    /// Returns a copy with optional session or preset overrides applied cleanly without mutating the base provider.
+    public func applying(
+        preset: HarnessPreset? = nil,
+        modelOverride: String? = nil,
+        executionModeOverride: HarnessExecutionMode? = nil,
+        reasoningEffortOverride: ReasoningEffort? = nil
+    ) -> AIProviderConfig {
+        var copy = self
+        if let preset, preset.providerID == self.id {
+            let trimmedPresetModel = preset.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPresetModel.isEmpty {
+                copy.model = trimmedPresetModel
+            }
+            copy.harness = preset.harness
+            let trimmedPrompt = preset.systemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPrompt.isEmpty {
+                copy.systemPromptOverride = trimmedPrompt
+            }
+        }
+        if let modelOverride {
+            let trimmed = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                copy.model = trimmed
+            }
+        }
+        if let executionModeOverride {
+            copy.harness.executionMode = executionModeOverride
+        }
+        if let reasoningEffortOverride {
+            copy.harness.reasoningEffort = reasoningEffortOverride
+        }
+        return copy
     }
 
     public static func defaultProviders() -> [AIProviderConfig] {
@@ -357,6 +418,14 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     public var antigravityConversationID: String?
     /// ID of the most recent assistant message produced by Antigravity CLI in this session, used to detect intervening turns from other providers.
     public var antigravityLastSyncedMessageID: UUID?
+    /// Optional per-session LLM model override (keeps multiple sessions on different models on the same harness).
+    public var activeModelOverride: String?
+    /// Optional applied HarnessPreset ID for this session.
+    public var activePresetID: String?
+    /// Optional per-session execution mode override.
+    public var sessionExecutionModeOverride: HarnessExecutionMode?
+    /// Optional per-session reasoning effort override.
+    public var sessionReasoningEffortOverride: ReasoningEffort?
 
     public init(
         id: UUID = UUID(),
@@ -369,7 +438,11 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         messages: [ChatMessage] = [],
         transcriptRelativePath: String? = nil,
         antigravityConversationID: String? = nil,
-        antigravityLastSyncedMessageID: UUID? = nil
+        antigravityLastSyncedMessageID: UUID? = nil,
+        activeModelOverride: String? = nil,
+        activePresetID: String? = nil,
+        sessionExecutionModeOverride: HarnessExecutionMode? = nil,
+        sessionReasoningEffortOverride: ReasoningEffort? = nil
     ) {
         self.id = id
         self.title = title
@@ -382,12 +455,18 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.transcriptRelativePath = transcriptRelativePath
         self.antigravityConversationID = antigravityConversationID
         self.antigravityLastSyncedMessageID = antigravityLastSyncedMessageID
+        self.activeModelOverride = activeModelOverride
+        self.activePresetID = activePresetID
+        self.sessionExecutionModeOverride = sessionExecutionModeOverride
+        self.sessionReasoningEffortOverride = sessionReasoningEffortOverride
     }
 
     enum CodingKeys: String, CodingKey {
         case id, title, createdAt, updatedAt, workingDirectory, projectTag
         case activeProviderID, messages, transcriptRelativePath
         case antigravityConversationID, antigravityLastSyncedMessageID
+        case activeModelOverride, activePresetID
+        case sessionExecutionModeOverride, sessionReasoningEffortOverride
     }
 
     public init(from decoder: Decoder) throws {
@@ -403,5 +482,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.transcriptRelativePath = try c.decodeIfPresent(String.self, forKey: .transcriptRelativePath)
         self.antigravityConversationID = try c.decodeIfPresent(String.self, forKey: .antigravityConversationID)
         self.antigravityLastSyncedMessageID = try c.decodeIfPresent(UUID.self, forKey: .antigravityLastSyncedMessageID)
+        self.activeModelOverride = try c.decodeIfPresent(String.self, forKey: .activeModelOverride)
+        self.activePresetID = try c.decodeIfPresent(String.self, forKey: .activePresetID)
+        self.sessionExecutionModeOverride = try c.decodeIfPresent(HarnessExecutionMode.self, forKey: .sessionExecutionModeOverride)
+        self.sessionReasoningEffortOverride = try c.decodeIfPresent(ReasoningEffort.self, forKey: .sessionReasoningEffortOverride)
     }
 }

@@ -10,18 +10,21 @@ public struct AntigravityWorkerConfig: Equatable, Sendable {
     public let model: String
     public let workingDirectory: String
     public var conversationID: String?
+    public let harnessSignature: String
 
     public init(
         executablePath: String,
         model: String,
         workingDirectory: String,
-        conversationID: String? = nil
+        conversationID: String? = nil,
+        harnessSignature: String = ""
     ) {
         self.executablePath = executablePath
         self.model = Self.normalizeModel(model)
         self.workingDirectory = Self.resolveWorkingDirectory(workingDirectory)
         let trimmedCID = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.conversationID = (trimmedCID?.isEmpty == false) ? trimmedCID : nil
+        self.harnessSignature = harnessSignature
     }
 
     public static func normalizeModel(_ raw: String) -> String {
@@ -44,7 +47,8 @@ public struct AntigravityWorkerConfig: Equatable, Sendable {
     public func matchesLiveWorker(_ live: AntigravityWorkerConfig) -> Bool {
         guard executablePath == live.executablePath,
               model == live.model,
-              workingDirectory == live.workingDirectory else {
+              workingDirectory == live.workingDirectory,
+              harnessSignature == live.harnessSignature else {
             return false
         }
         if let requestedCID = conversationID, !requestedCID.isEmpty {
@@ -689,8 +693,8 @@ public actor AntigravitySessionPool {
         var idleTask: Task<Void, Never>?
     }
 
-    public let idleTimeoutSeconds: TimeInterval
-    public let maxIdleWorkers: Int
+    public private(set) var idleTimeoutSeconds: TimeInterval
+    public private(set) var maxIdleWorkers: Int
     public let initTimeoutSeconds: TimeInterval
 
     private var entries: [UUID: WorkerEntry] = [:]
@@ -705,6 +709,13 @@ public actor AntigravitySessionPool {
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.maxIdleWorkers = max(1, maxIdleWorkers)
         self.initTimeoutSeconds = initTimeoutSeconds
+    }
+
+    /// Dynamically updates worker pool idle timeout and max idle worker limits from Settings.
+    public func updateLimits(idleTimeoutSeconds: TimeInterval, maxIdleWorkers: Int) {
+        self.idleTimeoutSeconds = max(30, idleTimeoutSeconds)
+        self.maxIdleWorkers = max(1, maxIdleWorkers)
+        evictExcessIdleWorkers()
     }
 
     deinit {
@@ -780,7 +791,8 @@ public actor AntigravitySessionPool {
             executablePath: executablePath,
             model: provider.model,
             workingDirectory: workingDirectory,
-            conversationID: savedConversationID
+            conversationID: savedConversationID,
+            harnessSignature: provider.harness.cliLaunchSignature
         )
 
         var didAttemptBrokenPipeRetry = false
@@ -922,6 +934,9 @@ public actor AntigravitySessionPool {
         )
         var env = LocalProviderDetector.enhancedEnvironment()
         env["NO_COLOR"] = "1"
+        for (k, v) in provider.harness.environmentVariables where !k.isEmpty {
+            env[k] = v
+        }
         return AntigravityWorkerProcess(
             config: config,
             arguments: args,

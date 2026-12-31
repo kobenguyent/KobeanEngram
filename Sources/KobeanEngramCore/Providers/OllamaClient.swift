@@ -4,7 +4,10 @@ import Foundation
 public struct OllamaClient: Sendable {
     public init() {}
 
-    public static func fetchInstalledModels(baseURL: String = "http://127.0.0.1:11434") async throws -> [String] {
+    public static func fetchInstalledModels(
+        baseURL: String = "http://127.0.0.1:11434",
+        customHeaders: [String: String] = [:]
+    ) async throws -> [String] {
         let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: "\(trimmed)/api/tags") else {
             throw ProviderClientError.invalidBaseURL(baseURL)
@@ -12,6 +15,9 @@ public struct OllamaClient: Sendable {
 
         var req = URLRequest(url: url)
         req.timeoutInterval = 3
+        for (header, value) in customHeaders where !header.isEmpty {
+            req.setValue(value, forHTTPHeaderField: header)
+        }
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw ProviderClientError.invalidResponse("Ollama /api/tags failed")
@@ -24,6 +30,42 @@ public struct OllamaClient: Sendable {
         return models.compactMap { $0["name"] as? String }
     }
 
+    public static func buildRequestBody(for request: ProviderTurnRequest) -> [String: Any] {
+        let harness = request.provider.harness
+        let historyLimit = max(0, harness.historyTurnLimit ?? 16)
+
+        var messagesPayload: [[String: String]] = []
+        if !request.systemPrompt.isEmpty {
+            messagesPayload.append(["role": "system", "content": request.systemPrompt])
+        }
+        if historyLimit > 0 {
+            for msg in request.history.suffix(historyLimit) {
+                if msg.role == .user || msg.role == .assistant {
+                    messagesPayload.append(["role": msg.role.rawValue, "content": msg.content])
+                }
+            }
+        }
+        messagesPayload.append(["role": "user", "content": request.userPrompt])
+
+        var body: [String: Any] = [
+            "model": request.provider.model,
+            "messages": messagesPayload,
+            "stream": true
+        ]
+
+        var options: [String: Any] = [:]
+        if let temperature = harness.temperature {
+            options["temperature"] = temperature
+        }
+        if let maxTokens = harness.maxTokens, maxTokens > 0 {
+            options["num_predict"] = maxTokens
+        }
+        if !options.isEmpty {
+            body["options"] = options
+        }
+        return body
+    }
+
     public func stream(
         request: ProviderTurnRequest,
         onDelta: @escaping @Sendable (String) -> Void
@@ -33,27 +75,16 @@ public struct OllamaClient: Sendable {
             throw ProviderClientError.invalidBaseURL(request.provider.baseURL)
         }
 
-        var messagesPayload: [[String: String]] = []
-        if !request.systemPrompt.isEmpty {
-            messagesPayload.append(["role": "system", "content": request.systemPrompt])
-        }
-        for msg in request.history.suffix(16) {
-            if msg.role == .user || msg.role == .assistant {
-                messagesPayload.append(["role": msg.role.rawValue, "content": msg.content])
-            }
-        }
-        messagesPayload.append(["role": "user", "content": request.userPrompt])
-
-        let body: [String: Any] = [
-            "model": request.provider.model,
-            "messages": messagesPayload,
-            "stream": true
-        ]
+        let body = Self.buildRequestBody(for: request)
+        let harness = request.provider.harness
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 240
+        urlRequest.timeoutInterval = TimeInterval(max(10, harness.timeoutSeconds ?? 240))
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (header, value) in harness.customHeaders where !header.isEmpty {
+            urlRequest.setValue(value, forHTTPHeaderField: header)
+        }
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (bytes, response) = try await URLSession.shared.bytes(for: urlRequest)

@@ -119,6 +119,17 @@ struct KobeanEngramApp: App {
                 Button("Export External CLI Bridge (ENGRAM_CONTEXT.md)") {
                     _ = appState.exportExternalBridge()
                 }
+
+                Divider()
+
+                Button("Open Harness & LLM Config File…") {
+                    appState.openConfigFileInEditor()
+                }
+
+                Button("Reload Harness & LLM Config File") {
+                    appState.reloadExternalConfigFile()
+                }
+                .keyboardShortcut(",", modifiers: [.command, .shift])
             }
         }
     }

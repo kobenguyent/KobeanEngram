@@ -157,8 +157,13 @@ make run    # Launch debug build directly
 | `/remember <fact>` | Pin a standing rule or decision directly into `MEMORY.md` (zero API tokens) |
 | `/recall <query>` | Preview ranked BM25 + temporal decay hits without calling an LLM |
 | `/distill` / `⇧⌘D` | Consolidate recent daily logbooks into distilled `topics/*.md` notes |
+| `/harness [name]` | List available harnesses or switch the session's active CLI/API harness |
+| `/model [id]` | List available models for the active harness or switch the session's LLM |
+| `/mode [plan\|accept-edits\|auto\|full\|default]` | Adjust the session's CLI execution / approval posture |
+| `/effort [low\|medium\|high\|xhigh\|max\|none\|default]` | Adjust reasoning effort for the active session |
+| `/preset [name]` | List or apply a saved Harness + LLM preset |
 | `⌘1` – `⌘5` | Switch between Workspace, Logbook, Import, Providers, and Settings |
-| `⌘\` · `⌘N` · `⇧⌘I` · `⇧⌘U` | Toggle Recall Inspector · New Session · Import History · Check for Updates |
+| `⌘\` · `⌘N` · `⇧⌘I` · `⇧⌘,` · `⇧⌘U` | Recall Inspector · New Session · Import History · Reload `config.json` · Check for Updates |
 
 ---
 

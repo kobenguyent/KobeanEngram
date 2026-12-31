@@ -97,16 +97,90 @@ public enum LocalProviderDetector {
         return nil
     }
 
-    /// Probes all configured providers to determine installation, auth readiness, and discovered local models.
+    /// Probes all configured providers concurrently to determine installation, auth readiness, and discovered models.
     public static func probeAll(
         providers: [AIProviderConfig],
         secretStore: KeychainSecretStore = .shared
     ) async -> [String: LocalProviderProbeResult] {
-        var results: [String: LocalProviderProbeResult] = [:]
-        for provider in providers {
-            results[provider.id] = await probe(provider: provider, secretStore: secretStore)
+        await withTaskGroup(of: (String, LocalProviderProbeResult).self, returning: [String: LocalProviderProbeResult].self) { group in
+            for provider in providers {
+                group.addTask {
+                    let result = await probe(provider: provider, secretStore: secretStore)
+                    return (provider.id, result)
+                }
+            }
+            var results: [String: LocalProviderProbeResult] = [:]
+            for await (id, res) in group {
+                results[id] = res
+            }
+            return results
         }
-        return results
+    }
+
+    /// Actively fetches available models for any supported CLI or API harness (Ollama, Antigravity, OpenCode, Copilot, OpenAI/OpenRouter/Custom, Anthropic, Gemini API).
+    public static func discoverModels(
+        for provider: AIProviderConfig,
+        secretStore: KeychainSecretStore = .shared
+    ) async -> [String] {
+        switch provider.kind {
+        case .ollama:
+            return (try? await OllamaClient.fetchInstalledModels(
+                baseURL: provider.baseURL,
+                customHeaders: provider.harness.customHeaders
+            )) ?? []
+
+        case .antigravityCLI:
+            guard let exe = findExecutable(named: provider.kind.defaultExecutableName ?? "", explicitPath: provider.executablePath) else {
+                return []
+            }
+            return await discoverAntigravityModels(executablePath: exe)
+
+        case .openCodeCLI:
+            guard let exe = findExecutable(named: provider.kind.defaultExecutableName ?? "", explicitPath: provider.executablePath) else {
+                return []
+            }
+            return await discoverOpenCodeModels(executablePath: exe)
+
+        case .copilotCLI:
+            guard let exe = findExecutable(named: provider.kind.defaultExecutableName ?? "", explicitPath: provider.executablePath) else {
+                return []
+            }
+            return await discoverCopilotModels(executablePath: exe)
+
+        case .openAI, .openRouter, .customOpenAI:
+            let key = secretStore.resolveAPIKey(for: provider).key
+            if provider.kind.requiresAPIKey && (key == nil || key?.isEmpty == true) {
+                return []
+            }
+            return (try? await OpenAICompatibleClient.fetchAvailableModels(
+                baseURL: provider.baseURL,
+                apiKey: key,
+                customHeaders: provider.harness.customHeaders
+            )) ?? []
+
+        case .anthropic:
+            guard let key = secretStore.resolveAPIKey(for: provider).key, !key.isEmpty else {
+                return []
+            }
+            return (try? await AnthropicClient.fetchAvailableModels(
+                baseURL: provider.baseURL,
+                apiKey: key,
+                customHeaders: provider.harness.customHeaders
+            )) ?? []
+
+        case .geminiAPI:
+            guard let key = secretStore.resolveAPIKey(for: provider).key, !key.isEmpty else {
+                return []
+            }
+            return (try? await GeminiAPIClient.fetchAvailableModels(
+                baseURL: provider.baseURL,
+                apiKey: key,
+                customHeaders: provider.harness.customHeaders
+            )) ?? []
+
+        default:
+            return []
+        }
     }
 
     public static func probe(
@@ -116,7 +190,10 @@ public enum LocalProviderDetector {
         switch provider.kind {
         case .ollama:
             do {
-                let models = try await OllamaClient.fetchInstalledModels(baseURL: provider.baseURL)
+                let models = try await OllamaClient.fetchInstalledModels(
+                    baseURL: provider.baseURL,
+                    customHeaders: provider.harness.customHeaders
+                )
                 if models.isEmpty {
                     return LocalProviderProbeResult(
                         providerID: provider.id,
@@ -163,11 +240,20 @@ public enum LocalProviderDetector {
         case .customOpenAI:
             let resolved = secretStore.resolveAPIKey(for: provider)
             let hasURL = !provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let discovered = hasURL
+                ? ((try? await OpenAICompatibleClient.fetchAvailableModels(
+                    baseURL: provider.baseURL,
+                    apiKey: resolved.key,
+                    customHeaders: provider.harness.customHeaders
+                )) ?? [])
+                : []
+            let suffix = discovered.isEmpty ? "" : " · \(discovered.count) model\(discovered.count == 1 ? "" : "s")"
             return LocalProviderProbeResult(
                 providerID: provider.id,
                 authState: hasURL ? .ready : .needsAuth,
+                discoveredModels: discovered,
                 detail: hasURL
-                    ? (resolved.key != nil ? "Endpoint ready (API key configured)" : "Endpoint ready (no key)")
+                    ? (resolved.key != nil ? "Endpoint ready (API key configured)\(suffix)" : "Endpoint ready (no key)\(suffix)")
                     : "Configure OpenAI-compatible base URL"
             )
 
@@ -184,8 +270,15 @@ public enum LocalProviderDetector {
             }
             let authHint = detectLocalCLIAuthHint(kind: provider.kind)
             var discoveredModels: [String] = []
-            if provider.kind == .antigravityCLI {
+            switch provider.kind {
+            case .antigravityCLI:
                 discoveredModels = await discoverAntigravityModels(executablePath: found)
+            case .openCodeCLI:
+                discoveredModels = await discoverOpenCodeModels(executablePath: found)
+            case .copilotCLI:
+                discoveredModels = await discoverCopilotModels(executablePath: found)
+            default:
+                break
             }
             return LocalProviderProbeResult(
                 providerID: provider.id,
@@ -197,12 +290,85 @@ public enum LocalProviderDetector {
         }
     }
 
-    private static func discoverAntigravityModels(executablePath: String) async -> [String] {
+    // MARK: - CLI Model Discovery Parsers
+
+    public static func parseAntigravityModelsOutput(_ text: String) -> [String] {
+        var models = ["default"]
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.lowercased().hasPrefix("fetching"),
+                  let firstCol = trimmed.split(separator: "\t").first else { continue }
+            let id = String(firstCol).trimmingCharacters(in: .whitespaces)
+            if !id.isEmpty && !models.contains(id) {
+                models.append(id)
+            }
+        }
+        return models.count > 1 ? models : []
+    }
+
+    public static func parseOpenCodeModelsOutput(_ text: String) -> [String] {
+        var models = ["default"]
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = LocalCLIProviderClient.stripANSIEscapes(line)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.contains(" "),
+                  trimmed.contains("/") else { continue }
+            if !models.contains(trimmed) {
+                models.append(trimmed)
+            }
+        }
+        return models.count > 1 ? models : []
+    }
+
+    public static func parseCopilotHelpModels(_ helpText: String) -> [String] {
+        let lines = helpText.components(separatedBy: .newlines)
+        guard let startIdx = lines.firstIndex(where: { $0.contains("--model") }) else {
+            return []
+        }
+        var block = ""
+        for idx in startIdx..<min(lines.count, startIdx + 20) {
+            let line = lines[idx]
+            if idx > startIdx && line.trimmingCharacters(in: .whitespaces).hasPrefix("--") {
+                break
+            }
+            block += " " + line
+            if line.contains(")") {
+                break
+            }
+        }
+        guard let choicesRange = block.range(of: "choices:") else {
+            return []
+        }
+        let tail = String(block[choicesRange.upperBound...])
+        let endIdx = tail.firstIndex(of: ")") ?? tail.endIndex
+        let slice = String(tail[..<endIdx])
+
+        let regex = try? NSRegularExpression(pattern: #""([^"]+)""#)
+        let nsRange = NSRange(slice.startIndex..<slice.endIndex, in: slice)
+        let matches = regex?.matches(in: slice, range: nsRange) ?? []
+
+        var models = ["default"]
+        for match in matches {
+            guard match.numberOfRanges > 1,
+                  let range = Range(match.range(at: 1), in: slice) else { continue }
+            let id = String(slice[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty && !models.contains(id) {
+                models.append(id)
+            }
+        }
+        return models.count > 1 ? models : []
+    }
+
+    private static func runQuickCLICapture(executablePath: String, arguments: [String]) async -> String? {
         await Task.detached(priority: .utility) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: executablePath)
-            proc.arguments = ["models"]
-            proc.environment = enhancedEnvironment()
+            proc.arguments = arguments
+            var env = enhancedEnvironment()
+            env["NO_COLOR"] = "1"
+            proc.environment = env
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = FileHandle.nullDevice
@@ -211,26 +377,33 @@ public enum LocalProviderDetector {
                 try proc.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                guard proc.terminationStatus == 0,
-                      let text = String(data: data, encoding: .utf8) else {
-                    return []
-                }
-                var models = ["default"]
-                for line in text.components(separatedBy: .newlines) {
-                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty,
-                          !trimmed.lowercased().hasPrefix("fetching"),
-                          let firstCol = trimmed.split(separator: "\t").first else { continue }
-                    let id = String(firstCol).trimmingCharacters(in: .whitespaces)
-                    if !id.isEmpty && !models.contains(id) {
-                        models.append(id)
-                    }
-                }
-                return models.count > 1 ? models : []
+                guard proc.terminationStatus == 0 else { return nil }
+                return String(data: data, encoding: .utf8)
             } catch {
-                return []
+                return nil
             }
         }.value
+    }
+
+    private static func discoverAntigravityModels(executablePath: String) async -> [String] {
+        guard let text = await runQuickCLICapture(executablePath: executablePath, arguments: ["models"]) else {
+            return []
+        }
+        return parseAntigravityModelsOutput(text)
+    }
+
+    private static func discoverOpenCodeModels(executablePath: String) async -> [String] {
+        guard let text = await runQuickCLICapture(executablePath: executablePath, arguments: ["models"]) else {
+            return []
+        }
+        return parseOpenCodeModelsOutput(text)
+    }
+
+    private static func discoverCopilotModels(executablePath: String) async -> [String] {
+        guard let text = await runQuickCLICapture(executablePath: executablePath, arguments: ["--help"]) else {
+            return []
+        }
+        return parseCopilotHelpModels(text)
     }
 
     private static func detectLocalCLIAuthHint(kind: ProviderKind) -> String {

@@ -10,6 +10,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoImportNewHistoryOnLaunch: Bool
     public var autoImportLinkContextsInCoreMemory: Bool
     public var defaultWorkingDirectory: String
+    public var harnessDefaults: HarnessRoutingConfiguration
 
     public init(
         vaultPath: String = AppSettings.defaultVaultPath(),
@@ -20,7 +21,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         includePrereleases: Bool = false,
         autoImportNewHistoryOnLaunch: Bool = true,
         autoImportLinkContextsInCoreMemory: Bool = false,
-        defaultWorkingDirectory: String = ""
+        defaultWorkingDirectory: String = "",
+        harnessDefaults: HarnessRoutingConfiguration = HarnessRoutingConfiguration()
     ) {
         self.vaultPath = vaultPath
         self.recall = recall
@@ -31,6 +33,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoImportNewHistoryOnLaunch = autoImportNewHistoryOnLaunch
         self.autoImportLinkContextsInCoreMemory = autoImportLinkContextsInCoreMemory
         self.defaultWorkingDirectory = defaultWorkingDirectory
+        self.harnessDefaults = harnessDefaults
     }
 
     enum CodingKeys: String, CodingKey {
@@ -43,6 +46,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case autoImportNewHistoryOnLaunch
         case autoImportLinkContextsInCoreMemory
         case defaultWorkingDirectory
+        case harnessDefaults
     }
 
     public init(from decoder: Decoder) throws {
@@ -56,6 +60,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoImportNewHistoryOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .autoImportNewHistoryOnLaunch) ?? true
         self.autoImportLinkContextsInCoreMemory = try container.decodeIfPresent(Bool.self, forKey: .autoImportLinkContextsInCoreMemory) ?? false
         self.defaultWorkingDirectory = try container.decodeIfPresent(String.self, forKey: .defaultWorkingDirectory) ?? ""
+        self.harnessDefaults = try container.decodeIfPresent(HarnessRoutingConfiguration.self, forKey: .harnessDefaults) ?? HarnessRoutingConfiguration()
     }
 
     public static func defaultVaultPath() -> String {

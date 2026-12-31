@@ -462,9 +462,11 @@ private struct SidebarSessionRow: View {
 
                     HStack(spacing: 5) {
                         if let provider {
-                            Text(provider.kind.shortBadge)
+                            let modelText = session.activeModelOverride ?? provider.model
+                            Text("\(provider.kind.shortBadge)\(modelText.isEmpty || modelText == "default" ? "" : " · \(modelText)")")
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                         if !session.projectTag.isEmpty {
                             Text("#\(session.projectTag)")

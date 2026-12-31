@@ -9,6 +9,10 @@ public struct ChatWorkspaceView: View {
     @State private var showQuickRememberSheet: Bool = false
     @State private var quickRememberText: String = ""
     @State private var quickRememberKind: MemoryItemKind = .rule
+    @State private var showHarnessPopover: Bool = false
+    @State private var showCustomModelSheet: Bool = false
+    @State private var customModelDraft: String = ""
+    @State private var customModelPinAsDefault: Bool = false
     @FocusState private var isComposerFocused: Bool
 
     public init() {}
@@ -46,36 +50,80 @@ public struct ChatWorkspaceView: View {
         .sheet(isPresented: $showQuickRememberSheet) {
             quickRememberModal
         }
+        .sheet(isPresented: $showCustomModelSheet) {
+            customModelModal
+        }
     }
 
     // MARK: - Top Context Bar
 
     private var topContextBar: some View {
-        HStack(spacing: 10) {
-            // Provider Switcher Pill
+        let active = appState.activeProvider
+        let activeState = active.flatMap { appState.probeResults[$0.id]?.authState } ?? .checking
+        let brandColor = active?.kind.brandColor ?? EngramTheme.brandSapphire
+        let readyProviders = appState.enabledProviders.filter { appState.probeResults[$0.id]?.authState == .ready }
+        let otherProviders = appState.enabledProviders.filter { appState.probeResults[$0.id]?.authState != .ready }
+        let activeBadges = active.map { $0.harness.summaryBadges(for: $0.kind) } ?? []
+        let hasSessionOverrides = (appState.currentSession?.activePresetID != nil)
+            || (appState.currentSession?.sessionExecutionModeOverride != nil)
+            || (appState.currentSession?.sessionReasoningEffortOverride != nil)
+            || !activeBadges.isEmpty
+
+        return HStack(spacing: 8) {
+            // 1. Harness / Provider Switcher Pill
             Menu {
-                ForEach(appState.providers) { provider in
-                    let state = appState.probeResults[provider.id]?.authState ?? .checking
-                    Button {
-                        appState.setSessionProvider(providerID: provider.id)
-                    } label: {
-                        HStack {
-                            Text("\(provider.name) · \(provider.model)")
-                            Spacer()
-                            Text(state.label)
+                if !appState.settings.harnessDefaults.presets.isEmpty {
+                    Section("Harness Presets") {
+                        ForEach(appState.settings.harnessDefaults.presets) { preset in
+                            Button {
+                                appState.applyPreset(preset)
+                            } label: {
+                                let isCurrent = appState.currentSession?.activePresetID == preset.id
+                                HStack {
+                                    Text("\(isCurrent ? "✓ " : "")\(preset.name) (\(preset.model))")
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                }
+
+                if !readyProviders.isEmpty {
+                    Section("Ready Harnesses") {
+                        ForEach(readyProviders) { provider in
+                            Button {
+                                appState.setSessionProvider(providerID: provider.id)
+                            } label: {
+                                let isCurrent = active?.id == provider.id
+                                Text("\(isCurrent ? "✓ " : "")\(provider.name)")
+                            }
                         }
                     }
                 }
+
+                if !otherProviders.isEmpty {
+                    Section("Other Harnesses") {
+                        ForEach(otherProviders) { provider in
+                            let state = appState.probeResults[provider.id]?.authState ?? .checking
+                            Button {
+                                appState.setSessionProvider(providerID: provider.id)
+                            } label: {
+                                let isCurrent = active?.id == provider.id
+                                Text("\(isCurrent ? "✓ " : "")\(provider.name) · \(state.label)")
+                            }
+                        }
+                    }
+                }
+
                 Divider()
-                Button("Manage & Authenticate Providers…") {
+                Button("Configure Harnesses & Auth…") {
                     appState.selectedDestination = .providers
                 }
+                Button("Harness Defaults & Config File…") {
+                    appState.selectedDestination = .settings
+                }
             } label: {
-                let active = appState.activeProvider
-                let state = active.flatMap { appState.probeResults[$0.id]?.authState } ?? .checking
-                let brandColor = active?.kind.brandColor ?? EngramTheme.brandSapphire
-
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(brandColor.opacity(0.16))
@@ -85,29 +133,22 @@ public struct ChatWorkspaceView: View {
                             .foregroundStyle(brandColor)
                     }
 
-                    VStack(alignment: .leading, spacing: 0.5) {
-                        HStack(spacing: 5) {
-                            Text(active?.name ?? "Select Provider")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Circle()
-                                .fill(state.themeColor)
-                                .frame(width: 6.5, height: 6.5)
-                        }
-                        if let model = active?.model, !model.isEmpty {
-                            Text(model)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                    HStack(spacing: 5) {
+                        Text(appState.activePreset?.name ?? active?.name ?? "Select Harness")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Circle()
+                            .fill(activeState.themeColor)
+                            .frame(width: 6.5, height: 6.5)
                     }
 
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(EngramTheme.elevatedSurface(colorScheme))
@@ -119,8 +160,129 @@ public struct ChatWorkspaceView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .help("Switch active AI harness or apply a saved Harness Preset (/harness, /preset)")
 
-            // Workspace / Project Folder Pill
+            // 2. Direct LLM Model Picker Pill
+            if let active {
+                let models = appState.availableModels(for: active)
+                let isRefreshingModels = appState.refreshingModelProviderIDs.contains(active.id)
+
+                Menu {
+                    Section("Choose LLM for \(active.name)") {
+                        ForEach(models, id: \.self) { modelID in
+                            Button {
+                                appState.setSessionModel(modelID)
+                            } label: {
+                                Text(modelID == active.model ? "✓ \(modelID)" : modelID)
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("Enter Custom Model ID…") {
+                        customModelDraft = active.model
+                        customModelPinAsDefault = false
+                        showCustomModelSheet = true
+                    }
+
+                    if appState.currentSession?.activeModelOverride != nil {
+                        Button("Pin `\(active.model)` as Default for \(active.name)") {
+                            appState.setSessionModel(active.model, setAsProviderDefault: true)
+                        }
+                    }
+
+                    if active.kind.supportsModelDiscovery {
+                        Button("Refresh Live Models") {
+                            Task { await appState.refreshModels(for: active.id) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5.5) {
+                        if isRefreshingModels {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(EngramTheme.brandViolet)
+                        }
+                        Text(active.model.isEmpty ? "default" : active.model)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 170, alignment: .leading)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(EngramTheme.elevatedSurface(colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                appState.currentSession?.activeModelOverride != nil
+                                    ? EngramTheme.brandViolet.opacity(0.38)
+                                    : EngramTheme.subtleBorder(colorScheme),
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Choose LLM model for this session (/model <id>)")
+
+                // 3. Harness Quick-Tune Popover Pill (Execution Mode & Reasoning Effort)
+                Button {
+                    showHarnessPopover.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(hasSessionOverrides ? EngramTheme.synapticCyan : .secondary)
+                        if let firstBadge = activeBadges.first {
+                            Text(firstBadge)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(EngramTheme.synapticCyan)
+                                .lineLimit(1)
+                            if activeBadges.count > 1 {
+                                Text("+\(activeBadges.count - 1)")
+                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(EngramTheme.synapticCyan.opacity(0.85))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, activeBadges.isEmpty ? 8.5 : 9.5)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(
+                                hasSessionOverrides
+                                    ? EngramTheme.synapticCyan.opacity(colorScheme == .dark ? 0.16 : 0.11)
+                                    : EngramTheme.elevatedSurface(colorScheme)
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                hasSessionOverrides
+                                    ? EngramTheme.synapticCyan.opacity(0.40)
+                                    : EngramTheme.subtleBorder(colorScheme),
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Adjust harness execution mode, reasoning effort, or apply a preset (/mode, /effort)")
+                .popover(isPresented: $showHarnessPopover, arrowEdge: .bottom) {
+                    harnessQuickTunePopover(active: active)
+                }
+            }
+
+            // 4. Workspace / Project Folder Pill
             Button {
                 chooseWorkingDirectory()
             } label: {
@@ -754,6 +916,171 @@ public struct ChatWorkspaceView: View {
         }
         .padding(22)
         .frame(width: 500)
+        .background(EngramTheme.canvasBackground(colorScheme))
+    }
+
+    // MARK: - Harness Quick-Tune Popover & Custom Model Sheet
+
+    private func harnessQuickTunePopover(active: AIProviderConfig) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active.kind.brandColor.opacity(0.16))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: active.kind.iconSystemName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(active.kind.brandColor)
+                }
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("\(active.name) · Harness Controls")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("Model: \(active.model)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if active.kind.supportsExecutionMode {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("EXECUTION / APPROVAL MODE")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.7)
+                        .foregroundStyle(.tertiary)
+                    Picker("", selection: Binding(
+                        get: { active.harness.executionMode },
+                        set: { newMode in
+                            appState.setSessionExecutionMode(newMode == .harnessDefault ? nil : newMode)
+                        }
+                    )) {
+                        ForEach(HarnessExecutionMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    Text(active.harness.executionMode.summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if active.kind.supportsReasoningEffort {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("REASONING EFFORT")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.7)
+                        .foregroundStyle(.tertiary)
+                    Picker("", selection: Binding(
+                        get: { active.harness.reasoningEffort },
+                        set: { newEffort in
+                            appState.setSessionReasoningEffort(newEffort == .harnessDefault ? nil : newEffort)
+                        }
+                    )) {
+                        ForEach(ReasoningEffort.allCases) { level in
+                            Text(level.displayName).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
+            if active.kind.isCLI {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("EFFECTIVE COMMAND")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.7)
+                        .foregroundStyle(.tertiary)
+                    Text(LocalCLIProviderClient.commandPreview(for: active))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(EngramTheme.codeSurface(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            } else {
+                let badges = active.harness.summaryBadges(for: active.kind)
+                if !badges.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(badges, id: \.self) { badge in
+                            EngramPill(badge, tint: EngramTheme.synapticCyan, fontSize: 10)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                if appState.currentSession?.activeModelOverride != nil
+                    || appState.currentSession?.activePresetID != nil
+                    || appState.currentSession?.sessionExecutionModeOverride != nil
+                    || appState.currentSession?.sessionReasoningEffortOverride != nil {
+                    Button("Reset Session") {
+                        appState.clearSessionHarnessOverrides()
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+                }
+                Spacer()
+                Button("Full Harness Config…") {
+                    showHarnessPopover = false
+                    appState.selectedDestination = .providers
+                }
+                .buttonStyle(EngramPrimaryButtonStyle(compact: true))
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+
+    private var customModelModal: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(EngramTheme.brandViolet.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(EngramTheme.brandViolet)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Choose Custom LLM Model")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("Enter any model identifier supported by \(appState.activeProvider?.name ?? "this harness").")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            TextField("e.g. claude-opus-5-5-high, gemini-2.5-pro, qwen3-coder:latest", text: $customModelDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, design: .monospaced))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(EngramTheme.recessedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(EngramTheme.strongBorder(colorScheme), lineWidth: 1))
+
+            Toggle("Also save as the default model for this harness", isOn: $customModelPinAsDefault)
+                .font(.system(size: 12.5))
+
+            HStack {
+                Spacer()
+                Button("Cancel") { showCustomModelSheet = false }
+                    .buttonStyle(EngramSecondaryButtonStyle())
+                Button("Use Model") {
+                    appState.setSessionModel(customModelDraft, setAsProviderDefault: customModelPinAsDefault)
+                    showCustomModelSheet = false
+                }
+                .buttonStyle(EngramPrimaryButtonStyle())
+                .disabled(customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
         .background(EngramTheme.canvasBackground(colorScheme))
     }
 

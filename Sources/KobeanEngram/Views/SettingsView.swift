@@ -1,10 +1,12 @@
 import AppKit
 import KobeanEngramCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct SettingsView: View {
     private enum SettingsTab: String, CaseIterable, Identifiable {
         case all = "All"
+        case harness = "Harness & LLM"
         case vault = "Vault"
         case privacy = "Privacy Shield"
         case recall = "Recall Engine"
@@ -16,6 +18,7 @@ public struct SettingsView: View {
         var icon: String {
             switch self {
             case .all:     return "square.grid.2x2"
+            case .harness: return "cpu.fill"
             case .vault:   return "book.pages.fill"
             case .privacy: return "lock.shield.fill"
             case .recall:  return "brain.head.profile"
@@ -27,6 +30,7 @@ public struct SettingsView: View {
         var accent: Color {
             switch self {
             case .all:     return EngramTheme.brandSapphire
+            case .harness: return EngramTheme.synapticCyan
             case .vault:   return EngramTheme.emerald
             case .privacy: return EngramTheme.synapticCyan
             case .recall:  return EngramTheme.brandViolet
@@ -42,6 +46,16 @@ public struct SettingsView: View {
     @State private var bridgeStatusMessage: String?
     @State private var redactionSampleInput: String = ""
     @State private var customTermsDraft: String = ""
+    @State private var showConfigJSONPreview: Bool = false
+    @State private var showPresetEditorSheet: Bool = false
+    @State private var editingPresetID: String?
+    @State private var presetNameDraft: String = ""
+    @State private var presetSubtitleDraft: String = ""
+    @State private var presetProviderIDDraft: String = ""
+    @State private var presetModelDraft: String = "default"
+    @State private var presetModeDraft: HarnessExecutionMode = .harnessDefault
+    @State private var presetEffortDraft: ReasoningEffort = .harnessDefault
+    @State private var presetExtraArgsDraft: String = ""
 
     public init() {}
 
@@ -54,6 +68,11 @@ public struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if shows(.harness) {
+                        harnessRoutingCard
+                        harnessPresetsCard
+                        portableConfigCard
+                    }
                     if shows(.vault) {
                         vaultCard
                     }
@@ -80,6 +99,9 @@ public struct SettingsView: View {
         .onAppear {
             customTermsDraft = appState.settings.redaction.customBlockedTerms.joined(separator: ", ")
         }
+        .sheet(isPresented: $showPresetEditorSheet) {
+            presetEditorSheet
+        }
     }
 
     private func shows(_ tab: SettingsTab) -> Bool {
@@ -103,7 +125,7 @@ public struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Settings & Cognitive Brain")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
-                    Text("Configure your local Markdown vault, automatic redaction shield, temporal decay curves, and updates.")
+                    Text("Configure harnesses, default LLMs, portable config.json, your Markdown vault, redaction shield, and recall curves.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -131,6 +153,585 @@ public struct SettingsView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
         .background(EngramTheme.secondarySurface(colorScheme))
+    }
+
+    // MARK: - 0. Harness, Default LLM & Portable Config Cards
+
+    private var harnessRoutingCard: some View {
+        let defaultHarnessID = appState.settings.harnessDefaults.defaultProviderID
+        let defaultProvider = appState.providers.first(where: { $0.id == defaultHarnessID })
+        let defaultModels = defaultProvider.map { appState.availableModels(for: $0) } ?? []
+
+        let distillHarnessID = appState.settings.harnessDefaults.distillationProviderID
+        let distillProvider = appState.providers.first(where: { $0.id == distillHarnessID })
+        let distillModels = distillProvider.map { appState.availableModels(for: $0) } ?? []
+
+        return EngramCard(cornerRadius: 15, padding: 18) {
+            VStack(alignment: .leading, spacing: 15) {
+                EngramSectionHeader(
+                    icon: "cpu.fill",
+                    iconColor: EngramTheme.synapticCyan,
+                    title: "Default Harness & LLM Selection",
+                    subtitle: "Choose which harness and LLM new sessions start with, plus a dedicated LLM for `/distill` memory consolidation."
+                ) {
+                    Button {
+                        appState.selectedDestination = .providers
+                    } label: {
+                        Label("Tune Harnesses", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+                }
+
+                // Default Chat Session Harness + Model
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("DEFAULT HARNESS FOR NEW SESSIONS")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.tertiary)
+                        Picker("", selection: Binding(
+                            get: { appState.settings.harnessDefaults.defaultProviderID },
+                            set: { newID in
+                                appState.settings.harnessDefaults.defaultProviderID = newID
+                                appState.settings.harnessDefaults.defaultModelOverride = ""
+                                appState.persistState()
+                            }
+                        )) {
+                            Text("Auto-pick first ready harness").tag("")
+                            Divider()
+                            ForEach(appState.providers) { provider in
+                                let ready = appState.probeResults[provider.id]?.authState == .ready
+                                Text("\(provider.name)\(ready ? "" : " (not ready)")").tag(provider.id)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("DEFAULT LLM MODEL")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.tertiary)
+                        if !defaultModels.isEmpty {
+                            Picker("", selection: Binding(
+                                get: { appState.settings.harnessDefaults.defaultModelOverride },
+                                set: { newModel in
+                                    appState.settings.harnessDefaults.defaultModelOverride = newModel
+                                    appState.persistState()
+                                }
+                            )) {
+                                Text("Use harness model (\(defaultProvider?.model ?? "default"))").tag("")
+                                Divider()
+                                ForEach(defaultModels, id: \.self) { m in
+                                    Text(m).tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                        } else {
+                            styledTextField("Use harness default model", text: Binding(
+                                get: { appState.settings.harnessDefaults.defaultModelOverride },
+                                set: {
+                                    appState.settings.harnessDefaults.defaultModelOverride = $0
+                                    appState.persistState()
+                                }
+                            ))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                // Memory Distillation Harness + Model
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("MEMORY DISTILLATION (/distill) HARNESS")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.tertiary)
+                        Picker("", selection: Binding(
+                            get: { appState.settings.harnessDefaults.distillationProviderID },
+                            set: { newID in
+                                appState.settings.harnessDefaults.distillationProviderID = newID
+                                appState.settings.harnessDefaults.distillationModelOverride = ""
+                                appState.persistState()
+                            }
+                        )) {
+                            Text("Same as active chat harness").tag("")
+                            Divider()
+                            ForEach(appState.providers) { provider in
+                                Text(provider.name).tag(provider.id)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("DISTILLATION LLM MODEL")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.tertiary)
+                        if !distillModels.isEmpty {
+                            Picker("", selection: Binding(
+                                get: { appState.settings.harnessDefaults.distillationModelOverride },
+                                set: { newModel in
+                                    appState.settings.harnessDefaults.distillationModelOverride = newModel
+                                    appState.persistState()
+                                }
+                            )) {
+                                Text("Use harness model (\(distillProvider?.model ?? "default"))").tag("")
+                                Divider()
+                                ForEach(distillModels, id: \.self) { m in
+                                    Text(m).tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                        } else {
+                            styledTextField("Optional model override for /distill", text: Binding(
+                                get: { appState.settings.harnessDefaults.distillationModelOverride },
+                                set: {
+                                    appState.settings.harnessDefaults.distillationModelOverride = $0
+                                    appState.persistState()
+                                }
+                            ))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Rectangle()
+                    .fill(EngramTheme.subtleBorder(colorScheme))
+                    .frame(height: 1)
+
+                // Default Workspace Directory
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("DEFAULT WORKSPACE DIRECTORY FOR CLI HARNESSES")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 8) {
+                        styledTextField("Optional default working directory (empty uses Home)", text: Binding(
+                            get: { appState.settings.defaultWorkingDirectory },
+                            set: {
+                                appState.settings.defaultWorkingDirectory = $0
+                                appState.persistState()
+                            }
+                        ))
+                        Button("Choose Folder…") {
+                            chooseDefaultWorkingDirectory()
+                        }
+                        .buttonStyle(EngramSecondaryButtonStyle())
+                    }
+                }
+
+                // Persistent Antigravity Worker Pool Tuning
+                VStack(spacing: 12) {
+                    sliderRow(
+                        title: "Persistent CLI Worker Idle Timeout",
+                        valueText: "\(appState.settings.harnessDefaults.antigravityIdleTimeoutMinutes) min",
+                        accent: EngramTheme.synapticCyan,
+                        value: Binding(
+                            get: { Double(appState.settings.harnessDefaults.antigravityIdleTimeoutMinutes) },
+                            set: {
+                                appState.settings.harnessDefaults.antigravityIdleTimeoutMinutes = Int($0)
+                                appState.persistState()
+                            }
+                        ),
+                        range: 1...60,
+                        step: 1
+                    )
+
+                    sliderRow(
+                        title: "Max Warm Idle CLI Workers",
+                        valueText: "\(appState.settings.harnessDefaults.antigravityMaxIdleWorkers) workers",
+                        accent: EngramTheme.brandSapphire,
+                        value: Binding(
+                            get: { Double(appState.settings.harnessDefaults.antigravityMaxIdleWorkers) },
+                            set: {
+                                appState.settings.harnessDefaults.antigravityMaxIdleWorkers = Int($0)
+                                appState.persistState()
+                            }
+                        ),
+                        range: 1...10,
+                        step: 1
+                    )
+                }
+            }
+        }
+    }
+
+    private var harnessPresetsCard: some View {
+        let presets = appState.settings.harnessDefaults.presets
+
+        return EngramCard(cornerRadius: 15, padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                EngramSectionHeader(
+                    icon: "bookmark.fill",
+                    iconColor: EngramTheme.brandViolet,
+                    title: "Harness & LLM Presets",
+                    subtitle: "One-click profiles combining a harness, LLM model, execution mode, reasoning effort, and CLI flags."
+                ) {
+                    Button {
+                        openPresetEditor(for: nil)
+                    } label: {
+                        Label("New Preset", systemImage: "plus")
+                    }
+                    .buttonStyle(EngramPrimaryButtonStyle(compact: true))
+                }
+
+                if presets.isEmpty {
+                    Text("No presets configured yet. Click **New Preset** or save any configured harness from **AI Providers**.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(presets) { preset in
+                            let provider = appState.providers.first(where: { $0.id == preset.providerID })
+                            let badges = provider.map { preset.harness.summaryBadges(for: $0.kind) } ?? []
+                            HStack(spacing: 11) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill((provider?.kind.brandColor ?? EngramTheme.brandViolet).opacity(0.16))
+                                        .frame(width: 34, height: 34)
+                                    Image(systemName: preset.iconSystemName)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(provider?.kind.brandColor ?? EngramTheme.brandViolet)
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(preset.name)
+                                            .font(.system(size: 13, weight: .semibold))
+                                        EngramPill(provider?.name ?? preset.providerID, tint: provider?.kind.brandColor ?? .secondary, fontSize: 9.5)
+                                        EngramPill(preset.model, tint: EngramTheme.brandViolet, fontSize: 9.5)
+                                    }
+                                    HStack(spacing: 5) {
+                                        if !preset.subtitle.isEmpty {
+                                            Text(preset.subtitle)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        ForEach(badges.prefix(3), id: \.self) { badge in
+                                            Text("· \(badge)")
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .foregroundStyle(EngramTheme.synapticCyan)
+                                        }
+                                    }
+                                }
+
+                                Spacer()
+
+                                Button("Use") {
+                                    appState.applyPreset(preset)
+                                    appState.selectedDestination = .chat
+                                }
+                                .buttonStyle(EngramPrimaryButtonStyle(compact: true))
+
+                                Button("Edit") {
+                                    openPresetEditor(for: preset)
+                                }
+                                .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+
+                                Button(role: .destructive) {
+                                    appState.deletePreset(id: preset.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(EngramTheme.coralRed)
+                                        .padding(6)
+                                        .background(EngramTheme.coralRed.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete Preset")
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 9)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(EngramTheme.recessedSurface(colorScheme).opacity(0.75))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var portableConfigCard: some View {
+        let resolvedPath = appState.settings.harnessDefaults.resolvedConfigFilePath
+
+        return EngramCard(cornerRadius: 15, padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                EngramSectionHeader(
+                    icon: "doc.badge.gearshape.fill",
+                    iconColor: EngramTheme.brandSapphire,
+                    title: "Portable Configuration File (config.json)",
+                    subtitle: "Edit harnesses, LLMs, flags, and presets directly in JSON or version-control them. API keys stay strictly in macOS Keychain."
+                ) {
+                    EngramPill(
+                        appState.settings.harnessDefaults.autoSyncExternalConfigFile ? "Auto-Synced" : "Manual",
+                        dotColor: appState.settings.harnessDefaults.autoSyncExternalConfigFile ? EngramTheme.emerald : .secondary,
+                        tint: appState.settings.harnessDefaults.autoSyncExternalConfigFile ? EngramTheme.emerald : .secondary
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("CONFIG FILE PATH")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 8) {
+                        styledTextField(HarnessRoutingConfiguration.defaultConfigFilePath(), text: Binding(
+                            get: { appState.settings.harnessDefaults.configFilePath },
+                            set: {
+                                appState.settings.harnessDefaults.configFilePath = $0
+                                appState.persistState()
+                            }
+                        ))
+                        .font(.system(size: 12, design: .monospaced))
+
+                        Button("Use Vault") {
+                            let vaultConfig = URL(fileURLWithPath: appState.settings.vaultPath, isDirectory: true)
+                                .appendingPathComponent("engram.config.json")
+                                .path
+                            appState.settings.harnessDefaults.configFilePath = vaultConfig
+                            appState.persistState()
+                            appState.flashStatus("Config path set inside Markdown vault")
+                        }
+                        .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+                        .help("Store engram.config.json inside your Git-versioned Markdown vault")
+
+                        Button("Default") {
+                            appState.settings.harnessDefaults.configFilePath = ""
+                            appState.persistState()
+                        }
+                        .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+                    }
+                    Text("Resolved: `\(resolvedPath)`")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                settingToggleRow(
+                    title: "Auto-sync config.json with in-app changes",
+                    subtitle: "Writes updates automatically and reloads external edits on launch (zero secrets written).",
+                    isOn: Binding(
+                        get: { appState.settings.harnessDefaults.autoSyncExternalConfigFile },
+                        set: {
+                            appState.settings.harnessDefaults.autoSyncExternalConfigFile = $0
+                            appState.persistState()
+                        }
+                    )
+                )
+
+                HStack(spacing: 8) {
+                    Button {
+                        appState.openConfigFileInEditor()
+                    } label: {
+                        Label("Open in Editor", systemImage: "square.and.pencil")
+                    }
+                    .buttonStyle(EngramPrimaryButtonStyle(compact: true))
+
+                    Button {
+                        appState.reloadExternalConfigFile()
+                    } label: {
+                        Label("Reload File", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+
+                    Button {
+                        appState.revealConfigFileInFinder()
+                    } label: {
+                        Label("Finder", systemImage: "folder")
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+
+                    Button {
+                        exportConfigPanel()
+                    } label: {
+                        Label("Export…", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+
+                    Button {
+                        importConfigPanel()
+                    } label: {
+                        Label("Import…", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+
+                    Spacer()
+
+                    Button(showConfigJSONPreview ? "Hide JSON" : "Preview JSON") {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showConfigJSONPreview.toggle()
+                        }
+                    }
+                    .buttonStyle(EngramSecondaryButtonStyle(compact: true))
+                }
+
+                if let syncMsg = appState.lastConfigSyncMessage {
+                    Text(syncMsg)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(syncMsg.contains("failed") || syncMsg.contains("Failed") ? EngramTheme.coralRed : EngramTheme.emerald)
+                }
+
+                if showConfigJSONPreview {
+                    let doc = EngramConfigFileStore.makeDocument(settings: appState.settings, providers: appState.providers)
+                    let pretty = (try? EngramConfigFileStore.encodePrettyJSON(doc))
+                        .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    ScrollView {
+                        Text(pretty)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                    }
+                    .frame(maxHeight: 240)
+                    .background(EngramTheme.codeSurface(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(EngramTheme.subtleBorder(colorScheme), lineWidth: 1))
+                }
+            }
+        }
+    }
+
+    private var presetEditorSheet: some View {
+        let targetProvider = appState.providers.first(where: { $0.id == presetProviderIDDraft })
+        let models = targetProvider.map { appState.availableModels(for: $0) } ?? []
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(EngramTheme.brandViolet.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(EngramTheme.brandViolet)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(editingPresetID == nil ? "Create Harness & LLM Preset" : "Edit Harness & LLM Preset")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("Bind a harness, LLM model, execution mode, reasoning effort, and extra flags into a 1-click preset.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            styledTextField("Preset Name (e.g. Fast Gemini Review)", text: $presetNameDraft)
+            styledTextField("Subtitle (optional)", text: $presetSubtitleDraft)
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("HARNESS")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    Picker("", selection: $presetProviderIDDraft) {
+                        ForEach(appState.providers) { p in
+                            Text(p.name).tag(p.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .onChange(of: presetProviderIDDraft) { _, newID in
+                        if let p = appState.providers.first(where: { $0.id == newID }),
+                           !appState.availableModels(for: p).contains(presetModelDraft) {
+                            presetModelDraft = p.model
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("LLM MODEL")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    styledTextField("Model ID", text: $presetModelDraft)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !models.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(models, id: \.self) { m in
+                            EngramFilterPill(title: m, accent: EngramTheme.brandViolet, isSelected: presetModelDraft == m) {
+                                presetModelDraft = m
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("EXECUTION MODE")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    Picker("", selection: $presetModeDraft) {
+                        ForEach(HarnessExecutionMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("REASONING EFFORT")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    Picker("", selection: $presetEffortDraft) {
+                        ForEach(ReasoningEffort.allCases) { level in
+                            Text(level.displayName).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("EXTRA CLI FLAGS (OPTIONAL)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                styledTextField("e.g. --no-server", text: $presetExtraArgsDraft)
+                    .font(.system(size: 12, design: .monospaced))
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { showPresetEditorSheet = false }
+                    .buttonStyle(EngramSecondaryButtonStyle())
+                Button("Save Preset") {
+                    let existing = editingPresetID.flatMap { eid in
+                        appState.settings.harnessDefaults.presets.first(where: { $0.id == eid })
+                    }
+                    var harness = existing?.harness ?? (targetProvider?.harness ?? ProviderHarnessOptions())
+                    harness.executionMode = presetModeDraft
+                    harness.reasoningEffort = presetEffortDraft
+                    harness.extraCLIArguments = presetExtraArgsDraft
+                    let preset = HarnessPreset(
+                        id: editingPresetID ?? UUID().uuidString,
+                        name: presetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                        subtitle: presetSubtitleDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                        providerID: presetProviderIDDraft,
+                        model: presetModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "default" : presetModelDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                        harness: harness,
+                        systemPromptOverride: existing?.systemPromptOverride ?? "",
+                        iconSystemName: targetProvider?.kind.iconSystemName ?? "bolt.circle.fill"
+                    )
+                    appState.savePreset(preset)
+                    showPresetEditorSheet = false
+                }
+                .buttonStyle(EngramPrimaryButtonStyle())
+                .disabled(presetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || presetProviderIDDraft.isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
+        .background(EngramTheme.canvasBackground(colorScheme))
     }
 
     // MARK: - 1. Vault Card
@@ -655,6 +1256,64 @@ public struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             appState.updateVaultPath(url.path)
         }
+    }
+
+    private func chooseDefaultWorkingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.prompt = "Select Default Workspace"
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.settings.defaultWorkingDirectory = url.path
+            appState.persistState()
+        }
+    }
+
+    private func exportConfigPanel() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "kobeanengram-config.json"
+        panel.prompt = "Export Config"
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.exportConfigFile(to: url)
+        }
+    }
+
+    private func importConfigPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Import Config"
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.importConfigFile(from: url)
+        }
+    }
+
+    private func openPresetEditor(for preset: HarnessPreset?) {
+        if let preset {
+            editingPresetID = preset.id
+            presetNameDraft = preset.name
+            presetSubtitleDraft = preset.subtitle
+            presetProviderIDDraft = preset.providerID
+            presetModelDraft = preset.model
+            presetModeDraft = preset.harness.executionMode
+            presetEffortDraft = preset.harness.reasoningEffort
+            presetExtraArgsDraft = preset.harness.extraCLIArguments
+        } else {
+            editingPresetID = nil
+            let base = appState.activeBaseProvider ?? appState.providers.first
+            presetNameDraft = ""
+            presetSubtitleDraft = ""
+            presetProviderIDDraft = base?.id ?? ""
+            presetModelDraft = base?.model ?? "default"
+            presetModeDraft = .harnessDefault
+            presetEffortDraft = .harnessDefault
+            presetExtraArgsDraft = ""
+        }
+        showPresetEditorSheet = true
     }
 }
 

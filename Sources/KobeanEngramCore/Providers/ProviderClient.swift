@@ -98,6 +98,13 @@ public final class UnifiedProviderRouter: @unchecked Sendable {
         cliClient.shutdownAllSync()
     }
 
+    public func updateAntigravityPoolLimits(idleTimeoutMinutes: Int, maxIdleWorkers: Int) async {
+        await cliClient.updateAntigravityPoolLimits(
+            idleTimeoutSeconds: TimeInterval(max(1, idleTimeoutMinutes) * 60),
+            maxIdleWorkers: max(1, maxIdleWorkers)
+        )
+    }
+
     public func streamTurn(
         _ request: ProviderTurnRequest,
         onStatus: (@Sendable (String) -> Void)? = nil,

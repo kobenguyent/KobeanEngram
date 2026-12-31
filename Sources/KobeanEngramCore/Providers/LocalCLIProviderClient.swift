@@ -70,7 +70,8 @@ public struct LocalCLIProviderClient: Sendable {
         }
     }
 
-    /// Composes the exact CLI arguments, optional stdin payload, and environment variables for each local CLI tool.
+    /// Composes the exact CLI arguments, optional stdin payload, and environment variables for each local CLI tool,
+    /// honoring per-provider `ProviderHarnessOptions` (execution mode, reasoning effort, agent profile, extra dirs, flags & env).
     public static func buildInvocation(
         provider: AIProviderConfig,
         executablePath: String,
@@ -82,38 +83,70 @@ public struct LocalCLIProviderClient: Sendable {
         let hasExplicitModel = !model.isEmpty && model.lowercased() != "default"
         let trimmedCID = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validCID = (trimmedCID?.isEmpty == false) ? trimmedCID : nil
+        let harness = provider.harness
+        let extraArgs = splitShellArgs(harness.extraCLIArguments.trimmingCharacters(in: .whitespacesAndNewlines))
+        let extraEnv = harness.environmentVariables
+        let trimmedAgent = harness.agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addDirs = harness.additionalDirectories
+            .map { NSString(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)).expandingTildeInPath }
+            .filter { !$0.isEmpty }
 
         switch provider.kind {
         case .geminiCLI:
-            // Pass `--skip-trust` + `GEMINI_CLI_TRUST_WORKSPACE=true` so headless GUI launches never fail with exit code 55.
+            // Pass `--skip-trust` + `GEMINI_CLI_TRUST_WORKSPACE=true` by default so headless GUI launches never fail with exit code 55.
             // `gemini -p "<prompt>"` appends to stdin if provided; piping memory+history via stdin avoids argv limits.
-            var args: [String] = ["--skip-trust", "-o", "text"]
+            var args: [String] = []
+            if harness.skipWorkspaceTrust {
+                args.append("--skip-trust")
+            }
+            if harness.sandboxEnabled {
+                args.append("--sandbox")
+            }
+            switch harness.executionMode {
+            case .harnessDefault: break
+            case .plan: args.append(contentsOf: ["--approval-mode", "plan"])
+            case .acceptEdits, .auto: args.append(contentsOf: ["--approval-mode", "auto_edit"])
+            case .fullAccess: args.append(contentsOf: ["--approval-mode", "yolo"])
+            }
+            args.append(contentsOf: ["-o", "text"])
             if hasExplicitModel {
                 args.append(contentsOf: ["-m", model])
             }
+            args.append(contentsOf: extraArgs)
             args.append(contentsOf: ["-p", userPrompt])
+
+            var env = extraEnv
+            if harness.skipWorkspaceTrust {
+                env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
+            }
             let stdinContext = combinedPrompt == userPrompt ? nil : combinedPrompt
             return CLIInvocation(
                 executablePath: executablePath,
                 arguments: args,
                 stdinPayload: stdinContext,
-                extraEnvironment: ["GEMINI_CLI_TRUST_WORKSPACE": "true"]
+                extraEnvironment: env
             )
 
         case .antigravityCLI:
             // Use `--output-format stream-json` so KobeanEngram streams live tool steps & token deltas in real time!
-            var args: [String] = ["--output-format", "stream-json", "--disable-slash-commands"]
+            var args: [String] = ["--output-format", "stream-json"]
+            if harness.disableSlashCommands {
+                args.append("--disable-slash-commands")
+            }
+            args.append(contentsOf: antigravityHarnessFlags(from: harness, includeTimeout: true))
             if hasExplicitModel {
                 args.append(contentsOf: ["--model", model])
             }
             if let validCID {
                 args.append(contentsOf: ["--conversation", validCID])
             }
+            args.append(contentsOf: extraArgs)
             args.append(contentsOf: ["-p", combinedPrompt])
             return CLIInvocation(
                 executablePath: executablePath,
                 arguments: args,
                 stdinPayload: nil,
+                extraEnvironment: extraEnv,
                 usesAntigravityStreamJSON: true
             )
 
@@ -122,46 +155,179 @@ public struct LocalCLIProviderClient: Sendable {
             if hasExplicitModel {
                 args.append(contentsOf: ["--model", model])
             }
-            return CLIInvocation(executablePath: executablePath, arguments: args, stdinPayload: combinedPrompt)
+            switch harness.executionMode {
+            case .harnessDefault: break
+            case .plan: args.append(contentsOf: ["--permission-mode", "plan"])
+            case .acceptEdits: args.append(contentsOf: ["--permission-mode", "acceptEdits"])
+            case .auto: args.append(contentsOf: ["--permission-mode", "dontAsk"])
+            case .fullAccess: args.append(contentsOf: ["--permission-mode", "bypassPermissions"])
+            }
+            switch harness.reasoningEffort {
+            case .harnessDefault, .none: break
+            case .low: args.append(contentsOf: ["--effort", "low"])
+            case .medium: args.append(contentsOf: ["--effort", "medium"])
+            case .high, .xhigh: args.append(contentsOf: ["--effort", "high"])
+            case .max: args.append(contentsOf: ["--effort", "max"])
+            }
+            for dir in addDirs {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            args.append(contentsOf: extraArgs)
+            return CLIInvocation(
+                executablePath: executablePath,
+                arguments: args,
+                stdinPayload: combinedPrompt,
+                extraEnvironment: extraEnv
+            )
 
         case .codexCLI:
             var args: [String] = ["exec"]
             if hasExplicitModel {
                 args.append(contentsOf: ["-m", model])
             }
+            switch harness.executionMode {
+            case .harnessDefault: break
+            case .plan: args.append(contentsOf: ["--sandbox", "read-only"])
+            case .acceptEdits: args.append(contentsOf: ["--sandbox", "workspace-write"])
+            case .auto: args.append("--full-auto")
+            case .fullAccess: args.append(contentsOf: ["--sandbox", "danger-full-access"])
+            }
+            switch harness.reasoningEffort {
+            case .harnessDefault, .none: break
+            case .low: args.append(contentsOf: ["-c", "model_reasoning_effort=low"])
+            case .medium: args.append(contentsOf: ["-c", "model_reasoning_effort=medium"])
+            case .high, .xhigh, .max: args.append(contentsOf: ["-c", "model_reasoning_effort=high"])
+            }
+            args.append(contentsOf: extraArgs)
             args.append(combinedPrompt)
-            return CLIInvocation(executablePath: executablePath, arguments: args, stdinPayload: nil)
-
-        case .copilotCLI:
             return CLIInvocation(
                 executablePath: executablePath,
-                arguments: ["-p", combinedPrompt],
-                stdinPayload: nil
+                arguments: args,
+                stdinPayload: nil,
+                extraEnvironment: extraEnv
+            )
+
+        case .copilotCLI:
+            var args: [String] = []
+            if hasExplicitModel {
+                args.append(contentsOf: ["--model", model])
+            }
+            switch harness.executionMode {
+            case .harnessDefault, .plan: break
+            case .acceptEdits: args.append("--allow-all-tools")
+            case .auto: args.append(contentsOf: ["--allow-all-tools", "--autopilot"])
+            case .fullAccess: args.append(contentsOf: ["--allow-all", "--no-ask-user"])
+            }
+            if !trimmedAgent.isEmpty {
+                args.append(contentsOf: ["--agent", trimmedAgent])
+            }
+            for dir in addDirs {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            args.append(contentsOf: extraArgs)
+            args.append(contentsOf: ["-p", combinedPrompt])
+            return CLIInvocation(
+                executablePath: executablePath,
+                arguments: args,
+                stdinPayload: nil,
+                extraEnvironment: extraEnv
             )
 
         case .openCodeCLI:
+            var args: [String] = ["run"]
+            if hasExplicitModel {
+                args.append(contentsOf: ["-m", model])
+            }
+            switch harness.reasoningEffort {
+            case .harnessDefault: break
+            case .none: args.append(contentsOf: ["--variant", "minimal"])
+            case .low: args.append(contentsOf: ["--variant", "low"])
+            case .medium: args.append(contentsOf: ["--variant", "medium"])
+            case .high: args.append(contentsOf: ["--variant", "high"])
+            case .xhigh: args.append(contentsOf: ["--variant", "xhigh"])
+            case .max: args.append(contentsOf: ["--variant", "max"])
+            }
+            if !trimmedAgent.isEmpty {
+                args.append(contentsOf: ["--agent", trimmedAgent])
+            }
+            args.append(contentsOf: extraArgs)
+            args.append(combinedPrompt)
             return CLIInvocation(
                 executablePath: executablePath,
-                arguments: ["run", combinedPrompt],
-                stdinPayload: nil
+                arguments: args,
+                stdinPayload: nil,
+                extraEnvironment: extraEnv
             )
 
         case .customCLI:
             let template = provider.customCLIArguments.trimmingCharacters(in: .whitespacesAndNewlines)
             if template.isEmpty {
-                return CLIInvocation(executablePath: executablePath, arguments: [], stdinPayload: combinedPrompt)
+                return CLIInvocation(
+                    executablePath: executablePath,
+                    arguments: extraArgs,
+                    stdinPayload: combinedPrompt,
+                    extraEnvironment: extraEnv
+                )
             }
-            let rawTokens = splitShellArgs(template)
+            let rawTokens = splitShellArgs(template).map { token in
+                hasExplicitModel ? token.replacingOccurrences(of: "{model}", with: model) : token
+            }
             if template.contains("{prompt}") {
-                let args = rawTokens.map { $0.replacingOccurrences(of: "{prompt}", with: combinedPrompt) }
-                return CLIInvocation(executablePath: executablePath, arguments: args, stdinPayload: nil)
+                let args = rawTokens.map { $0.replacingOccurrences(of: "{prompt}", with: combinedPrompt) } + extraArgs
+                return CLIInvocation(
+                    executablePath: executablePath,
+                    arguments: args,
+                    stdinPayload: nil,
+                    extraEnvironment: extraEnv
+                )
             } else {
-                return CLIInvocation(executablePath: executablePath, arguments: rawTokens, stdinPayload: combinedPrompt)
+                return CLIInvocation(
+                    executablePath: executablePath,
+                    arguments: rawTokens + extraArgs,
+                    stdinPayload: combinedPrompt,
+                    extraEnvironment: extraEnv
+                )
             }
 
         default:
-            return CLIInvocation(executablePath: executablePath, arguments: [combinedPrompt], stdinPayload: nil)
+            return CLIInvocation(
+                executablePath: executablePath,
+                arguments: extraArgs + [combinedPrompt],
+                stdinPayload: nil,
+                extraEnvironment: extraEnv
+            )
         }
+    }
+
+    private static func antigravityHarnessFlags(
+        from harness: ProviderHarnessOptions,
+        includeTimeout: Bool
+    ) -> [String] {
+        var flags: [String] = []
+        switch harness.executionMode {
+        case .harnessDefault: break
+        case .plan: flags.append(contentsOf: ["--mode", "plan"])
+        case .acceptEdits: flags.append(contentsOf: ["--mode", "accept-edits"])
+        case .auto: flags.append(contentsOf: ["--mode", "auto"])
+        case .fullAccess: flags.append(contentsOf: ["--mode", "auto", "--dangerously-skip-permissions"])
+        }
+        if harness.reasoningEffort != .harnessDefault {
+            flags.append(contentsOf: ["--effort", harness.reasoningEffort.rawValue])
+        }
+        let agent = harness.agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !agent.isEmpty {
+            flags.append(contentsOf: ["--agent", agent])
+        }
+        for dir in harness.additionalDirectories {
+            let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                flags.append(contentsOf: ["--add-dir", NSString(string: trimmed).expandingTildeInPath])
+            }
+        }
+        if includeTimeout, let timeout = harness.timeoutSeconds, timeout > 0 {
+            flags.append(contentsOf: ["--print-timeout", "\(timeout)s"])
+        }
+        return flags
     }
 
     /// Builds CLI arguments for a long-lived bidirectional `agy --input-format stream-json --output-format stream-json` worker.
@@ -169,11 +335,15 @@ public struct LocalCLIProviderClient: Sendable {
         provider: AIProviderConfig,
         conversationID: String? = nil
     ) -> [String] {
+        let harness = provider.harness
         var args: [String] = [
             "--input-format", "stream-json",
-            "--output-format", "stream-json",
-            "--disable-slash-commands"
+            "--output-format", "stream-json"
         ]
+        if harness.disableSlashCommands {
+            args.append("--disable-slash-commands")
+        }
+        args.append(contentsOf: antigravityHarnessFlags(from: harness, includeTimeout: false))
         let model = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.isEmpty && model.lowercased() != "default" {
             args.append(contentsOf: ["--model", model])
@@ -181,7 +351,57 @@ public struct LocalCLIProviderClient: Sendable {
         if let cid = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
             args.append(contentsOf: ["--conversation", cid])
         }
+        let extra = splitShellArgs(harness.extraCLIArguments.trimmingCharacters(in: .whitespacesAndNewlines))
+        args.append(contentsOf: extra)
         return args
+    }
+
+    /// Produces a human-readable shell preview of the exact CLI command that will be executed for `provider`.
+    public static func commandPreview(for provider: AIProviderConfig) -> String {
+        let exe = provider.executablePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (provider.kind.defaultExecutableName?.isEmpty == false ? provider.kind.defaultExecutableName! : "<executable>")
+            : provider.executablePath.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let args: [String]
+        let env: [String: String]
+        let usesStdin: Bool
+
+        if provider.kind == .antigravityCLI && provider.harness.usePersistentSession {
+            args = buildAntigravityPersistentArguments(provider: provider, conversationID: nil)
+            env = provider.harness.environmentVariables
+            usesStdin = true
+        } else {
+            let inv = buildInvocation(
+                provider: provider,
+                executablePath: exe,
+                combinedPrompt: "<prompt>",
+                userPrompt: "<prompt>"
+            )
+            args = inv.arguments
+            env = inv.extraEnvironment
+            usesStdin = inv.stdinPayload != nil
+        }
+
+        func quoteIfNeeded(_ token: String) -> String {
+            if token.contains(" ") || token.contains("\"") || token.contains("$") || token.contains("'") {
+                return "\"\(token.replacingOccurrences(of: "\"", with: "\\\""))\""
+            }
+            return token
+        }
+
+        var parts: [String] = []
+        for (k, v) in env.sorted(by: { $0.key < $1.key }) where !k.isEmpty {
+            parts.append("\(k)=\(quoteIfNeeded(v))")
+        }
+        parts.append(quoteIfNeeded(exe))
+        parts.append(contentsOf: args.map(quoteIfNeeded))
+        var preview = parts.joined(separator: " ")
+        if usesStdin {
+            preview += provider.kind == .antigravityCLI && provider.harness.usePersistentSession
+                ? "  # bidirectional NDJSON stdin/stdout"
+                : "  < <memory+prompt>"
+        }
+        return preview
     }
 
     /// Encodes one NDJSON user turn line for `agy --input-format stream-json`.
@@ -206,6 +426,13 @@ public struct LocalCLIProviderClient: Sendable {
         antigravityPool.shutdownAllSync()
     }
 
+    public func updateAntigravityPoolLimits(idleTimeoutSeconds: TimeInterval, maxIdleWorkers: Int) async {
+        await antigravityPool.updateLimits(
+            idleTimeoutSeconds: idleTimeoutSeconds,
+            maxIdleWorkers: maxIdleWorkers
+        )
+    }
+
     public func stream(
         request: ProviderTurnRequest,
         onStatus: (@Sendable (String) -> Void)? = nil,
@@ -222,9 +449,11 @@ public struct LocalCLIProviderClient: Sendable {
         let combinedPrompt = Self.composePromptWithMemoryAndHistory(request: request)
 
         // Chat sessions using Antigravity CLI run through a persistent bidirectional stream-json worker pool
-        // with `--conversation <id>` persistence across restarts, model/cwd switches, and idle reaping.
+        // (unless disabled via `harness.usePersistentSession = false`) with `--conversation <id>` persistence.
         // Ephemeral calls (sessionID == nil, e.g. memory distillation) remain one-shot and stateless.
-        if request.provider.kind == .antigravityCLI, let sessionID = request.sessionID {
+        if request.provider.kind == .antigravityCLI,
+           request.provider.harness.usePersistentSession,
+           let sessionID = request.sessionID {
             return try await antigravityPool.runTurn(
                 sessionID: sessionID,
                 provider: request.provider,
@@ -333,7 +562,10 @@ public struct LocalCLIProviderClient: Sendable {
             sections.append(request.systemPrompt)
         }
 
-        let recentTurns = request.history.suffix(8).filter { $0.role == .user || $0.role == .assistant }
+        let historyLimit = max(0, request.provider.harness.historyTurnLimit ?? 8)
+        let recentTurns = historyLimit > 0
+            ? Array(request.history.filter { $0.role == .user || $0.role == .assistant }.suffix(historyLimit))
+            : []
         if !recentTurns.isEmpty {
             var conv = ["=== RECENT SESSION CONTEXT ==="]
             for msg in recentTurns {
